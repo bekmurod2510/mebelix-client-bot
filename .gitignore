@@ -1,0 +1,13 @@
+# Secrets: the bot token and the MES service token live only here
+.env
+.env.*
+!.env.example
+
+__pycache__/
+*.pyc
+.venv/
+.ruff_cache/
+*.sqlite3
+*.sqlite3-*
+.idea/
+.vscode/

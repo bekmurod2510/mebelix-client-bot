@@ -1,0 +1,12 @@
+.git
+.env
+.env.*
+!.env.example
+__pycache__
+*.pyc
+.venv
+.ruff_cache
+dev
+docs
+mes-integration
+*.md

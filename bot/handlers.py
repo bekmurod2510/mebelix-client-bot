@@ -1,0 +1,166 @@
+"""Chat side of the bot.
+
+/start -> share contact -> "you have N orders" -> [see in chat] or [open the Mini App].
+
+`storage`, `mes` and `public` are handed to every handler by the dispatcher (see `__main__`).
+"""
+
+import logging
+
+from aiogram import Bot, F, Router
+from aiogram.filters import Command, CommandStart
+from aiogram.types import CallbackQuery, Message, ReplyKeyboardRemove
+
+from bot import keyboards, texts, view
+from bot import phone as phones
+from bot.mes import MesClient, MesUnavailable
+from bot.public_url import PublicUrl
+from bot.storage import Storage
+
+log = logging.getLogger(__name__)
+
+router = Router()
+# Customers talk to the bot one to one; in a group it would show a person's orders to everyone.
+router.message.filter(F.chat.type == "private")
+router.callback_query.filter(F.message.chat.type == "private")
+
+
+async def _summary(bot: Bot, chat_id: int, phone: str, mes: MesClient, public: PublicUrl) -> None:
+    """ "You have no orders" or "you have N orders" with the two choices."""
+    try:
+        data = await mes.orders(phone)
+    except MesUnavailable:
+        await bot.send_message(chat_id, texts.MES_DOWN, reply_markup=keyboards.refresh())
+        return
+    count = len(data["buyurtmalar"])
+    if count == 0:
+        await bot.send_message(chat_id, texts.no_orders(phone), reply_markup=keyboards.refresh())
+    else:
+        await bot.send_message(chat_id, texts.have_orders(count), reply_markup=keyboards.summary(public.value))
+
+
+async def _orders_in_chat(bot: Bot, chat_id: int, phone: str, mes: MesClient, public: PublicUrl) -> None:
+    try:
+        data = await mes.orders(phone)
+    except MesUnavailable:
+        await bot.send_message(chat_id, texts.MES_DOWN)
+        return
+    listing = view.order_list(data)
+    if not listing["orders"]:
+        await bot.send_message(chat_id, texts.no_orders(phone), reply_markup=keyboards.refresh())
+        return
+    for text in view.chat_list(listing):
+        await bot.send_message(chat_id, text)
+    await bot.send_message(
+        chat_id, texts.PICK_ORDER, reply_markup=keyboards.order_buttons(listing["orders"], public.value)
+    )
+
+
+@router.message(CommandStart())
+async def start(message: Message, bot: Bot, storage: Storage, mes: MesClient, public: PublicUrl) -> None:
+    phone = await storage.phone_of(message.from_user.id)
+    if phone is None:
+        await message.answer(texts.WELCOME, reply_markup=keyboards.share_contact())
+        return
+    await _summary(bot, message.chat.id, phone, mes, public)
+
+
+@router.message(F.contact)
+async def contact(message: Message, bot: Bot, storage: Storage, mes: MesClient, public: PublicUrl) -> None:
+    # Telegram fills `contact.user_id` itself. It equals the sender only when they pressed the
+    # "share my number" button; a contact card of somebody else (or a typed one) does not match.
+    if message.contact.user_id != message.from_user.id:
+        await message.answer(texts.NOT_YOUR_CONTACT, reply_markup=keyboards.share_contact())
+        return
+    phone = phones.normalize(message.contact.phone_number)
+    if phone is None:
+        await message.answer(texts.NOT_UZ_NUMBER, reply_markup=ReplyKeyboardRemove())
+        return
+    await storage.link(message.from_user.id, phone, message.from_user.first_name, message.from_user.username)
+    log.info("Linked Telegram user %s to %s", message.from_user.id, phones.masked(phone))
+    await message.answer(texts.linked(phone), reply_markup=ReplyKeyboardRemove())
+    await _summary(bot, message.chat.id, phone, mes, public)
+
+
+@router.message(Command("buyurtmalar"))
+async def orders_command(message: Message, bot: Bot, storage: Storage, mes: MesClient, public: PublicUrl) -> None:
+    phone = await storage.phone_of(message.from_user.id)
+    if phone is None:
+        await message.answer(texts.NEED_CONTACT, reply_markup=keyboards.share_contact())
+        return
+    await _orders_in_chat(bot, message.chat.id, phone, mes, public)
+
+
+@router.message(Command("ilova"))
+async def app_command(message: Message, storage: Storage, public: PublicUrl) -> None:
+    if await storage.phone_of(message.from_user.id) is None:
+        await message.answer(texts.NEED_CONTACT, reply_markup=keyboards.share_contact())
+    elif public.value is None:
+        await message.answer(texts.APP_NOT_READY)
+    else:
+        await message.answer(texts.OPEN_APP, reply_markup=keyboards.open_app(public.value))
+
+
+@router.message(Command("yordam", "help"))
+async def help_command(message: Message) -> None:
+    await message.answer(texts.HELP)
+
+
+@router.message(Command("chiqish"))
+async def unlink_command(message: Message, storage: Storage) -> None:
+    had = await storage.unlink(message.from_user.id)
+    await message.answer(texts.UNLINKED if had else texts.WAS_NOT_LINKED, reply_markup=ReplyKeyboardRemove())
+
+
+@router.message()
+async def anything_else(message: Message, storage: Storage) -> None:
+    if await storage.phone_of(message.from_user.id) is None:
+        await message.answer(texts.NEED_CONTACT, reply_markup=keyboards.share_contact())
+    else:
+        await message.answer(texts.UNKNOWN)
+
+
+async def _phone_for(callback: CallbackQuery, bot: Bot, storage: Storage) -> str | None:
+    phone = await storage.phone_of(callback.from_user.id)
+    if phone is None:
+        await bot.send_message(callback.from_user.id, texts.NEED_CONTACT, reply_markup=keyboards.share_contact())
+    return phone
+
+
+@router.callback_query(F.data == "refresh")
+async def refresh_pressed(
+    callback: CallbackQuery, bot: Bot, storage: Storage, mes: MesClient, public: PublicUrl
+) -> None:
+    await callback.answer()
+    if phone := await _phone_for(callback, bot, storage):
+        await _summary(bot, callback.from_user.id, phone, mes, public)
+
+
+@router.callback_query(F.data == "orders")
+async def orders_pressed(
+    callback: CallbackQuery, bot: Bot, storage: Storage, mes: MesClient, public: PublicUrl
+) -> None:
+    await callback.answer()
+    if phone := await _phone_for(callback, bot, storage):
+        await _orders_in_chat(bot, callback.from_user.id, phone, mes, public)
+
+
+@router.callback_query(F.data.regexp(r"^order:(\d+)$").as_("match"))
+async def order_pressed(
+    callback: CallbackQuery, match, bot: Bot, storage: Storage, mes: MesClient, public: PublicUrl
+) -> None:
+    await callback.answer()
+    phone = await _phone_for(callback, bot, storage)
+    if phone is None:
+        return
+    try:
+        order = await mes.order(phone, int(match.group(1)))
+    except MesUnavailable:
+        await bot.send_message(callback.from_user.id, texts.MES_DOWN)
+        return
+    if order is None:
+        await bot.send_message(callback.from_user.id, texts.ORDER_NOT_FOUND)
+        return
+    await bot.send_message(
+        callback.from_user.id, view.chat_detail(view.order_detail(order)), reply_markup=keyboards.detail(public.value)
+    )

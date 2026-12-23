@@ -1,0 +1,8 @@
+# Tooling config only; runtime dependencies are in requirements.txt.
+#   uvx ruff check . && uvx ruff format --check .
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]

@@ -1,0 +1,13 @@
+# Optional: a NAMED Cloudflare tunnel, for an address that never changes.
+# Needs a Cloudflare account with a domain. In the Zero Trust dashboard create a tunnel,
+# route a hostname (e.g. bot.example.com) to http://client-bot:8080, then put in .env:
+#
+#   TUNNEL_TOKEN=<the tunnel's token>
+#   PUBLIC_URL=https://bot.example.com
+#
+#   docker compose -f docker-compose.yml -f docker-compose.named-tunnel.yml up -d
+services:
+  client-bot-tunnel:
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?set TUNNEL_TOKEN in .env}

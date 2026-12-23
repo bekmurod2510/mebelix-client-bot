@@ -1,0 +1,39 @@
+# Bot + Mini App + the tunnel that gives the Mini App an HTTPS address.
+#
+#   docker compose up -d --build
+#
+# Service names are deliberately unique ("client-bot", not "bot" or "api"): on a server this
+# stack shares a docker network with MES, where a generic name would collide with MES's own.
+name: mebelix-client-bot
+
+services:
+  client-bot:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DB_PATH: /data/bot.sqlite3
+      # Where cloudflared reports the quick tunnel's current hostname
+      TUNNEL_METRICS_URL: http://client-bot-tunnel:2000
+    extra_hosts:
+      # Lets the container reach MES on the host machine (already built in on Docker Desktop)
+      - "host.docker.internal:host-gateway"
+    ports:
+      # Loopback only, for looking at the page locally; Telegram reaches it through the tunnel
+      - "127.0.0.1:8090:8080"
+    volumes:
+      - bot_data:/data
+
+  # Cloudflare quick tunnel: an outbound connection that publishes client-bot:8080 at a random
+  # https://<name>.trycloudflare.com address. No account, no open ports. It stays up as long
+  # as this container runs and reconnects by itself after network drops; if the container
+  # restarts it gets a NEW address, which the bot picks up within seconds (bot/public_url.py).
+  client-bot-tunnel:
+    image: cloudflare/cloudflared:2026.12.2
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --url http://client-bot:8080 --metrics 0.0.0.0:2000
+    depends_on:
+      - client-bot
+
+volumes:
+  bot_data:
