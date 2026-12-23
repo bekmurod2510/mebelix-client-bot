@@ -9,7 +9,7 @@ import logging
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandStart
-from aiogram.types import CallbackQuery, Message, ReplyKeyboardRemove
+from aiogram.types import CallbackQuery, LinkPreviewOptions, Message, ReplyKeyboardRemove
 
 from bot import keyboards, texts, view
 from bot import phone as phones
@@ -32,14 +32,19 @@ async def _summary(bot: Bot, chat_id: int, phone: str, mes: MesClient, public: P
     except MesUnavailable:
         await bot.send_message(chat_id, texts.MES_DOWN, reply_markup=keyboards.refresh())
         return
-    count = len(data["buyurtmalar"])
-    if count == 0:
+    totals = view.order_list(data)["totals"]
+    if totals["count"] == 0:
         await bot.send_message(chat_id, texts.no_orders(phone), reply_markup=keyboards.refresh())
     else:
-        await bot.send_message(chat_id, texts.have_orders(count), reply_markup=keyboards.summary(public.value))
+        text = texts.have_orders(totals["count"], totals["finished"])
+        await bot.send_message(chat_id, text, reply_markup=keyboards.summary(public.value))
 
 
-async def _orders_in_chat(bot: Bot, chat_id: int, phone: str, mes: MesClient, public: PublicUrl) -> None:
+async def _orders_in_chat(
+    bot: Bot, chat_id: int, phone: str, mes: MesClient, public: PublicUrl, finished: bool = False
+) -> None:
+    """The orders still in progress; with `finished`, the closed section instead. Finished orders
+    are never listed unasked: the first list only says how many there are, behind a button."""
     try:
         data = await mes.orders(phone)
     except MesUnavailable:
@@ -49,10 +54,13 @@ async def _orders_in_chat(bot: Bot, chat_id: int, phone: str, mes: MesClient, pu
     if not listing["orders"]:
         await bot.send_message(chat_id, texts.no_orders(phone), reply_markup=keyboards.refresh())
         return
-    for text in view.chat_list(listing):
+    if finished and not listing["totals"]["finished"]:
+        await bot.send_message(chat_id, texts.NO_FINISHED)
+        return
+    for text in view.chat_list(listing, finished):
         await bot.send_message(chat_id, text)
     await bot.send_message(
-        chat_id, texts.PICK_ORDER, reply_markup=keyboards.order_buttons(listing["orders"], public.value)
+        chat_id, texts.PICK_ORDER, reply_markup=keyboards.order_buttons(listing, public.value, finished)
     )
 
 
@@ -145,6 +153,15 @@ async def orders_pressed(
         await _orders_in_chat(bot, callback.from_user.id, phone, mes, public)
 
 
+@router.callback_query(F.data == "orders:done")
+async def finished_pressed(
+    callback: CallbackQuery, bot: Bot, storage: Storage, mes: MesClient, public: PublicUrl
+) -> None:
+    await callback.answer()
+    if phone := await _phone_for(callback, bot, storage):
+        await _orders_in_chat(bot, callback.from_user.id, phone, mes, public, finished=True)
+
+
 @router.callback_query(F.data.regexp(r"^order:(\d+)$").as_("match"))
 async def order_pressed(
     callback: CallbackQuery, match, bot: Bot, storage: Storage, mes: MesClient, public: PublicUrl
@@ -161,6 +178,11 @@ async def order_pressed(
     if order is None:
         await bot.send_message(callback.from_user.id, texts.ORDER_NOT_FOUND)
         return
+    detail = view.order_detail(order)
     await bot.send_message(
-        callback.from_user.id, view.chat_detail(view.order_detail(order)), reply_markup=keyboards.detail(public.value)
+        callback.from_user.id,
+        view.chat_detail(detail),
+        reply_markup=keyboards.detail(public.value, detail["link3d"]),
+        # The message may hold the 3D link; a preview card of that page would bury the order under it.
+        link_preview_options=LinkPreviewOptions(is_disabled=True),
     )

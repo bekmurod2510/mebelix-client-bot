@@ -1,13 +1,16 @@
-"""Tells customers when something changes: a payment arrives, or an order moves to a new stage.
+"""Tells customers when something changes: a payment arrives, an order moves to a new stage,
+or its 3D model link is opened.
 
 MES is only read. Every `interval` seconds the bot asks MES for each linked customer's orders
-(the same call the chat uses) and compares the paid amount and the status with what that
-customer was last told, which is kept in the bot's own database (`order_seen`).
+(the same call the chat uses) and compares the paid amount, the status and the 3D link with
+what that customer was last told, which is kept in the bot's own database (`order_seen`).
 
 * The first look at a customer is recorded silently: linking an account announces nothing old.
 * A message is marked as told only after Telegram accepted it. If sending fails, the same
   change is found again on the next round and retried, so nothing is lost and nothing repeats.
 * Several payments between two rounds arrive as one message with their sum.
+* The 3D link is sent when staff open it in MES and again when they replace it (the old
+  address stops working then). Closing it sends nothing. A cancelled order's link is not sent.
 
 This polls one MES call per linked customer per round. That is fine for hundreds of customers;
 beyond that MES should publish changes itself (an events feed) instead of being asked.
@@ -19,6 +22,7 @@ from typing import Any
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+from aiogram.types import LinkPreviewOptions
 
 from bot import keyboards, view
 from bot.mes import MesClient, MesUnavailable
@@ -61,15 +65,16 @@ class Notifier:
     async def _check_customer(self, tg_id: int, orders: list[dict[str, Any]]) -> None:
         if not await self._storage.is_baselined(tg_id):
             for o in orders:
-                await self._storage.save_seen(tg_id, o["id"], o["status"], o["paid"])
+                await self._storage.save_seen(tg_id, o["id"], o["status"], o["paid"], o["link3d"] or "")
             await self._storage.mark_baselined(tg_id)
             return
 
         seen = await self._storage.seen(tg_id)
         for o in orders:
-            # An order created after the baseline starts from "nothing paid, no status yet":
-            # its first payment is news, its first status is not.
-            old_status, old_paid = seen.get(o["id"], (None, 0))
+            # An order created after the baseline starts from "nothing paid, no status yet, no
+            # link": its first payment and its link are news, its first status is not.
+            old_status, old_paid, old_link = seen.get(o["id"], (None, 0, ""))
+            link = o["link3d"] or ""
             parts = []
             if o["paid"] > old_paid:
                 parts.append(view.chat_payment(o, o["paid"] - old_paid))
@@ -77,18 +82,27 @@ class Notifier:
                 parts.append(view.chat_payment_corrected(o))
             if old_status is not None and o["status"] != old_status:
                 parts.append(view.chat_status_changed(o))
+            # `old_link is None`: a row written before links were tracked - recorded, not announced.
+            link_is_news = bool(link) and old_link is not None and link != old_link and o["status"] != "cancelled"
+            if link_is_news:
+                parts.append(view.chat_link_3d(o))
 
             if not parts:
-                if o["id"] not in seen:
-                    await self._storage.save_seen(tg_id, o["id"], o["status"], o["paid"])
+                if o["id"] not in seen or link != old_link:
+                    await self._storage.save_seen(tg_id, o["id"], o["status"], o["paid"], link)
                 continue
-            if await self._send(tg_id, "\n\n".join(parts), o["id"]):
-                await self._storage.save_seen(tg_id, o["id"], o["status"], o["paid"])
+            if await self._send(tg_id, "\n\n".join(parts), o["id"], link if link_is_news else None):
+                await self._storage.save_seen(tg_id, o["id"], o["status"], o["paid"], link)
 
-    async def _send(self, tg_id: int, text: str, order_id: int) -> bool:
+    async def _send(self, tg_id: int, text: str, order_id: int, link3d: str | None) -> bool:
         """True when the change needs no further attempts (delivered, or can never be)."""
         try:
-            await self._bot.send_message(tg_id, text, reply_markup=keyboards.notification(order_id, self._public.value))
+            await self._bot.send_message(
+                tg_id,
+                text,
+                reply_markup=keyboards.notification(order_id, self._public.value, link3d),
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
+            )
             return True
         except (TelegramForbiddenError, TelegramBadRequest) as e:
             # The customer blocked the bot or the chat is gone: retrying would never succeed.

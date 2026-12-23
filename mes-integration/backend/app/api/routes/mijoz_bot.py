@@ -9,6 +9,8 @@ o'qiladi, bazaga murojaat yo'q.
 * Telefon so'rov TANASIDA (shuning uchun POST), manzilda emas — raqam kirish jurnaliga tushmasin.
 * Buyurtma faqat SHU telefonli mijozniki bo'lsa ochiladi; aks holda 404 (403 emas: «bunday
   buyurtma bormi» degan savolga ham javob bermaymiz — `public.py` naqshi).
+* 3D havola bu yerda OCHILMAYDI ham, yopilmaydi ham: bot faqat xodim ochgan tokenni
+  (`Order.share_token`) o'qiydi. Ochish/yopish — `orders/bazis.py`, MES xodimi qo'lida.
 * OpenAPI'ga kirmaydi (`include_in_schema=False`): frontend bu yo'llarni chaqirmaydi, generatsiya
   qilingan klient o'zgarmasin.
 """
@@ -17,24 +19,29 @@ import secrets
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, literal_column, or_, select
 from sqlalchemy.orm import defer
 
 from app.api.deps import SessionDep
 from app.core.config import settings
 from app.core.exceptions import NotFoundException
-from app.models import ORDER_FAT_COLUMNS, Client, Order, PartRoute, Post, Product
-from app.models.enums import ORDER_STATUS_LABELS
+from app.models import ORDER_FAT_COLUMNS, Client, Order, OrderFile, PartRoute, Post, Product
+from app.models.enums import ORDER_STATUS_LABELS, FileKind
 from app.modules.kassa import service as kassa
 from app.schemas.mijoz_bot import (
     BotBosqich,
     BotBuyurtma,
     BotBuyurtmaBatafsil,
+    BotKroy,
+    BotKroyDetal,
+    BotKroyList,
+    BotKroyMaterial,
     BotMahsulot,
     BotMijoz,
     BotTelefon,
     BotTolov,
 )
+from app.schemas.terminal import CutmapModel
 
 
 async def bot_token(request: Request) -> None:
@@ -78,7 +85,27 @@ async def _tayyorlik(db: SessionDep, order_ids: list[int]) -> dict[int, int]:
     return {oid: min(100, int(done * 100 // req)) for oid, done, req in rows.all() if req}
 
 
-def _qator(order: Order, kassadan: Decimal, foiz: int | None) -> BotBuyurtma:
+async def _modelli(db: SessionDep, orders: list[Order]) -> set[int]:
+    """Ochiq havolasi bor buyurtmalardan qaysilarida kamida bitta tirik 3D model (Bazis fayli) bor.
+
+    Havola modelsiz ham ochiq qolishi mumkin (modellar keyin o'chirilgan) — bunday token mijozga
+    BERILMAYDI: ochiq sahifa «Model hali yuklanmagan» degan bo'sh ekran ko'rsatardi."""
+    ids = [o.id for o in orders if o.share_token]
+    if not ids:
+        return set()
+    rows = await db.execute(
+        select(OrderFile.order_id)
+        .where(
+            OrderFile.order_id.in_(ids),
+            OrderFile.kind == FileKind.BAZIS,
+            OrderFile.is_deleted == False,  # noqa: E712
+        )
+        .distinct()
+    )
+    return set(rows.scalars())
+
+
+def _qator(order: Order, kassadan: Decimal, foiz: int | None, modelli: bool) -> BotBuyurtma:
     tolangan = (order.advance_payment or Decimal(0)) + kassadan
     return BotBuyurtma(
         id=order.id,
@@ -91,6 +118,7 @@ def _qator(order: Order, kassadan: Decimal, foiz: int | None) -> BotBuyurtma:
         tolangan=tolangan,
         qolgan=None if order.amount is None else max(order.amount - tolangan, Decimal(0)),
         tayyorlik_foiz=foiz,
+        share_token=order.share_token if modelli else None,
     )
 
 
@@ -116,16 +144,17 @@ async def buyurtmalar(db: SessionDep, body: BotTelefon) -> BotMijoz:
     ids = [o.id for o in orders]
     paid = await kassa.tolangan(db, ids)
     foiz = await _tayyorlik(db, ids)
+    modelli = await _modelli(db, orders)
     return BotMijoz(
         topildi=True,
         full_name=mijozlar[0].full_name,
-        buyurtmalar=[_qator(o, paid.get(o.id, Decimal(0)), foiz.get(o.id)) for o in orders],
+        buyurtmalar=[_qator(o, paid.get(o.id, Decimal(0)), foiz.get(o.id), o.id in modelli) for o in orders],
     )
 
 
 @router.post("/buyurtmalar/{order_id}")
 async def buyurtma(db: SessionDep, order_id: int, body: BotTelefon) -> BotBuyurtmaBatafsil:
-    """Bitta buyurtma: summa va to'lovlar, mahsulotlar, postlar bo'yicha bajarilish."""
+    """Bitta buyurtma: izoh, summa va to'lovlar, mahsulotlar, postlar bo'yicha bajarilish."""
     mijozlar = await _mijozlar(db, body.phone)
     order = (
         (
@@ -147,7 +176,7 @@ async def buyurtma(db: SessionDep, order_id: int, body: BotTelefon) -> BotBuyurt
 
     paid = await kassa.tolangan(db, [order.id])
     foiz = await _tayyorlik(db, [order.id])
-    qator = _qator(order, paid.get(order.id, Decimal(0)), foiz.get(order.id))
+    qator = _qator(order, paid.get(order.id, Decimal(0)), foiz.get(order.id), order.id in await _modelli(db, [order]))
 
     # Storno juftligi (xato order + uni bekor qilgan teskari order) mijozga ko'rsatilmaydi:
     # yig'indisi nol, lekin ro'yxatda «to'ladingiz / qaytarildi» bo'lib chalkashtiradi.
@@ -165,6 +194,37 @@ async def buyurtma(db: SessionDep, order_id: int, body: BotTelefon) -> BotBuyurt
         boshlangunga_qadar = qator.tolangan
     else:
         boshlangunga_qadar = avans + sum((t.summa for t in tolovlar if t.sana < boshlandi), Decimal(0))
+
+    # Har to'lovdan KEYIN qolgan qarz — mijoz qarzi qanday kamayib borganini ko'radi. Yashirilgan
+    # storno juftligi yig'indisi nol, shuning uchun oxirgi qiymat ro'yxatdagi `qolgan` ga teng chiqadi.
+    hisoblar = await db.execute(select(kassa.KassaHisob.kod, kassa.KassaHisob.tur))
+    hisob_tur: dict[str, str] = {row.kod: row.tur for row in hisoblar}
+    qoldi = None if order.amount is None else order.amount - avans
+    avans_qolgan = None if qoldi is None else max(qoldi, Decimal(0))
+    tarix: list[BotTolov] = []
+    for t in tolovlar:
+        if qoldi is not None:
+            qoldi -= t.summa
+        tarix.append(
+            BotTolov(
+                sana=t.sana,
+                summa=t.summa,
+                hisob_tur=hisob_tur.get(t.hisob, ""),
+                qolgan=None if qoldi is None else max(qoldi, Decimal(0)),
+            )
+        )
+
+    # Xarita ustunining o'zi tortilmaydi (yuzlab KB) — faqat «kamida bitta list bormi». Yuklanmagan
+    # buyurtmada ustun JSON `null` (SQL NULL emas), shuning uchun `IS NOT NULL` bilan tekshirib bo'lmaydi.
+    kroy_bor = bool(
+        (
+            await db.execute(
+                select(func.jsonb_path_exists(Order.cutmap, literal_column("'$.materials[*].sheets[*]'"))).where(
+                    Order.id == order.id
+                )
+            )
+        ).scalar()
+    )
 
     mahsulotlar = await db.execute(
         select(Product.name, Product.count)
@@ -184,13 +244,74 @@ async def buyurtma(db: SessionDep, order_id: int, body: BotTelefon) -> BotBuyurt
     )
     return BotBuyurtmaBatafsil(
         **qator.model_dump(),
+        izoh=(order.notes or "").strip() or None,
         avans=avans,
+        avans_qolgan=avans_qolgan,
         boshlangunga_qadar=boshlangunga_qadar,
         production_started_at=order.production_started_at,
         completed_at=order.completed_at,
         delivered_at=order.delivered_at,
         cancelled_at=order.cancelled_at,
+        kroy_bor=kroy_bor,
         mahsulotlar=[BotMahsulot(name=n, count=c) for n, c in mahsulotlar.all()],
         bosqichlar=[BotBosqich(nom=n, bajarildi=int(d), jami=int(r)) for n, d, r in bosqichlar.all() if r],
-        tolovlar=[BotTolov(sana=t.sana, summa=t.summa) for t in tolovlar],
+        tolovlar=tarix,
+    )
+
+
+@router.post("/buyurtmalar/{order_id}/kroy")
+async def kroy(db: SessionDep, order_id: int, body: BotTelefon) -> BotKroy:
+    """Buyurtmaning kesish xaritasi — faqat chizma (list, detallar joyi, raqami va o'lchami).
+
+    Batafsil javobdan ALOHIDA: xarita yuzlab KB bo'lishi mumkin, mijoz esa uni har safar ochmaydi.
+    Xarita hali yo'q bo'lsa 200 va bo'sh `materiallar` — 404 faqat «buyurtma sizniki emas» uchun."""
+    mijozlar = await _mijozlar(db, body.phone)
+    row = (
+        (
+            await db.execute(
+                select(Order.number, Order.cutmap).where(
+                    Order.id == order_id,
+                    Order.client_id.in_([m.id for m in mijozlar]),
+                    Order.is_deleted == False,  # noqa: E712
+                )
+            )
+        ).first()
+        if mijozlar
+        else None
+    )
+    if row is None:
+        raise NotFoundException("Buyurtma topilmadi")
+    number, cutmap = row
+    model = CutmapModel.model_validate(cutmap) if cutmap else None
+    return BotKroy(
+        number=number,
+        materiallar=[
+            BotKroyMaterial(
+                nom=m.name,
+                listlar=[
+                    BotKroyList(
+                        no=s.no,
+                        uzunlik=s.L,
+                        eni=s.W,
+                        soni=s.mult,
+                        detallar=[
+                            BotKroyDetal(
+                                x=c.x,
+                                y=c.y,
+                                w=c.w,
+                                h=c.h,
+                                raqam=None if c.waste else c.num,
+                                nom=c.name,
+                                burilgan=c.rot,
+                                atxot=c.waste,
+                            )
+                            for c in s.parts
+                        ],
+                    )
+                    for s in m.sheets
+                ],
+            )
+            for m in (model.materials if model else [])
+            if m.sheets
+        ],
     )

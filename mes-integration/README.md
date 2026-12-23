@@ -7,13 +7,19 @@ MES repository. It was developed and run against a local MES checkout.
 **It only reads.** No new table, no migration, no write to any existing table. The link
 between a Telegram account and a phone number lives in the bot's own database.
 
+**Second round (2026-12-23).** The same two files were extended; nothing new has to be wired
+into MES. What changed: the order note (`izoh`) is now returned, each payment carries where it
+was received and what was still owed after it, the 3D share token is passed through, and
+there is a third endpoint for the cutting map. If the first round is already ported, replace
+both files with the copies here and update the doc section from `docs-snippets.md`.
+
 ## What to add to MES
 
 Two new files (copies are in this folder, same paths as in MES):
 
 | File | What |
 | --- | --- |
-| `backend/app/api/routes/mijoz_bot.py` | Router `/mijoz-bot`: service-token check + two read endpoints |
+| `backend/app/api/routes/mijoz_bot.py` | Router `/mijoz-bot`: service-token check + three read endpoints |
 | `backend/app/schemas/mijoz_bot.py` | Request/response schemas |
 
 Three small insertions in existing files:
@@ -47,18 +53,20 @@ Three small insertions in existing files:
    ```
 
 Docs to update in MES (`docs/` is maintained by hand): a section for `mijoz_bot.py` in
-`docs/03-backend-api.md` and a `MIJOZ_BOT_API_TOKEN` row in the env table of
-`docs/07-infra-devops.md`. The text used locally is in [`docs-snippets.md`](docs-snippets.md).
+`docs/03-backend-api.md`, a `MIJOZ_BOT_API_TOKEN` row in the env table of
+`docs/07-infra-devops.md`, and a paragraph in `docs/13-bazis-3d.md` saying the bot hands the
+3D link to the customer. The text used locally is in [`docs-snippets.md`](docs-snippets.md).
 
 ## The API
 
-Both calls: `Authorization: Bearer <MIJOZ_BOT_API_TOKEN>`, body `{"phone": "+998901234567"}`.
+All calls: `Authorization: Bearer <MIJOZ_BOT_API_TOKEN>`, body `{"phone": "+998901234567"}`.
 They are `POST` only so that the phone is in the body and stays out of access logs.
 
 | Call | Answer |
 | --- | --- |
-| `POST /api/v1/mijoz-bot/buyurtmalar` | `topildi`, `full_name`, `buyurtmalar[]` (newest first): `id`, `number`, `status`, `status_label`, `created_at`, `deadline`, `amount`, `tolangan`, `qolgan`, `tayyorlik_foiz` |
-| `POST /api/v1/mijoz-bot/buyurtmalar/{order_id}` | The same fields plus `avans`, `boshlangunga_qadar` (paid before production started), status dates, `mahsulotlar[]`, `bosqichlar[]` (done/total per post), `tolovlar[]` |
+| `POST /api/v1/mijoz-bot/buyurtmalar` | `topildi`, `full_name`, `buyurtmalar[]` (newest first): `id`, `number`, `status`, `status_label`, `created_at`, `deadline`, `amount`, `tolangan`, `qolgan`, `tayyorlik_foiz`, `share_token` |
+| `POST /api/v1/mijoz-bot/buyurtmalar/{order_id}` | The same fields plus `izoh` (the order note), `avans`, `avans_qolgan`, `boshlangunga_qadar` (paid before production started), status dates, `kroy_bor`, `mahsulotlar[]`, `bosqichlar[]` (done/total per post), `tolovlar[]` (`sana`, `summa`, `hisob_tur`, `qolgan`) |
+| `POST /api/v1/mijoz-bot/buyurtmalar/{order_id}/kroy` | The cutting map as a drawing: `number`, `materiallar[]` → `listlar[]` (`no`, `uzunlik`, `eni`, `soni`) → `detallar[]` (`x`, `y`, `w`, `h` in mm, `raqam`, `nom`, `burilgan`, `atxot`). Empty `materiallar` while there is no map |
 
 Design points:
 
@@ -72,7 +80,23 @@ Design points:
   boundary rule requires. Nothing is recomputed on the bot side.
 - **A storno pair is hidden** from `tolovlar` (the mistaken receipt and the receipt that
   reverses it). They sum to zero, and showing both would only confuse a customer.
-- **Internal fields are not exposed:** notes, cancel reason, technologist, files, price breakdown.
+- **Payments are listed one by one**, however many there are: a customer may pay an order in
+  any number of parts (MES itself only refuses to take more than is still owed).
+  `tolovlar[].qolgan` is what was owed right after that payment; the chain starts at
+  `avans_qolgan` (amount minus the hand-written advance) and its last value equals the order's
+  `qolgan`. `hisob_tur` is the kind of account the receipt went to: `naqd`, `karta` or `bank`.
+- **The order note is exposed** (`izoh` = `Order.notes`, the "Izoh" field of the order form), by
+  the owner's decision of 2026-12-23. Still not exposed: cancel reason, technologist, files,
+  price breakdown.
+- **The 3D link is only read.** `share_token` is `Order.share_token`, which staff open, replace
+  and close in MES; the bot builds `<MES address>/3d/<token>` from it and never creates one.
+  The token is withheld (`null`) while the order has no live 3D model, because the public
+  page would be empty. It is in the list answer too, so the bot notices a new or replaced link
+  while polling.
+- **The cutting map is a separate call**, because it can be hundreds of kilobytes and is opened
+  rarely; the detail answer only says whether there is one (`kroy_bor`, computed in SQL without
+  loading the column). It carries the drawing only: no shop-floor state, holes, edge banding,
+  cut lines or offcut labels.
 - **Not in OpenAPI** (`include_in_schema=False`): the frontend never calls it, so the generated
   client does not change and `make frontend-gen` is not needed.
 
@@ -91,6 +115,10 @@ Against a local MES (`docker-compose.local.yml`) with demo data from `dev/seed_d
 | Order with a hand-written advance (`advance_payment`) | counted in `tolangan` and in `boshlangunga_qadar` |
 | Another phone asks for that order id / unknown id | 404 |
 | Mistaken payment, then `kassa.storno` | totals and `tolovlar` return exactly to the state before the mistake |
+| Order with a note typed in the MES order form | `izoh` returns it; an empty note is `null` |
+| Running balance, every order of a demo client | last `tolovlar[].qolgan` (or `avans_qolgan` when nothing was paid through kassa) equals `qolgan` |
+| 3D token: not opened / opened with no model / opened with a model / model deleted | `null` / `null` / the token / `null`, in both the list and the detail (run in a transaction that was rolled back) |
+| Cutting map: order without one / with one / someone else's order | 200 with empty `materiallar`, `kroy_bor: false` / 3 materials, 43 sheets, `kroy_bor: true` / 404 |
 | `/openapi.json` | no `mijoz-bot` paths |
 | `ruff check --no-fix`, `ruff format --check`, `mypy app`, `scripts/check_module_boundaries.py` | all pass |
 
@@ -101,8 +129,9 @@ Against a local MES (`docker-compose.local.yml`) with demo data from `dev/seed_d
 - The path is under `/api/v1/…`, so the current reverse-proxy rules send it to the office API
   role. If the bot runs on the MES docker network it can call `http://api:8000` directly, and
   the path can then be closed to the public internet at the proxy.
-- Notifications (payment received, stage changed) need **nothing more** from MES: the bot polls
-  the list endpoint above and compares the result with what it last announced. If the number of
+- Notifications (payment received, stage changed, 3D link opened or replaced) need **nothing
+  more** from MES: the bot polls the list endpoint above and compares the result with what it
+  last announced. If the number of
   linked customers grows into the thousands, replace polling with an events feed: MES records an
   event where payments and status changes are committed, and the bot fetches and acknowledges
   them. That version does write in MES (to a new events table only).

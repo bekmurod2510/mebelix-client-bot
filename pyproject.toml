@@ -3,6 +3,9 @@
 [tool.ruff]
 line-length = 120
 target-version = "py313"
+# Copies of MES files: they follow the MES repo's own lint settings (there `app` is first-party,
+# which changes the import order) and are checked there, not here.
+extend-exclude = ["mes-integration"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]

@@ -4,7 +4,7 @@ One process runs four things side by side:
   * the Telegram bot (long polling - it calls Telegram, so it needs no public address);
   * the Mini App web server;
   * the watcher that keeps Telegram pointed at the Mini App's public HTTPS address;
-  * the notifier that tells customers about new payments and stage changes.
+  * the notifier that tells customers about new payments, stage changes and 3D model links.
 """
 
 import asyncio
@@ -46,7 +46,9 @@ async def main() -> None:
     timeout = aiohttp.ClientTimeout(total=10)
 
     async with aiohttp.ClientSession(timeout=timeout) as http:
-        mes = MesClient(settings.mes_api_url, settings.mes_api_token, http)
+        mes = MesClient(settings.mes_api_url, settings.mes_api_token, http, settings.mes_public_url)
+        if not settings.mes_public_url:
+            log.warning("MES_PUBLIC_URL is not set: 3D model links will not be offered")
         public = PublicUrl(settings.public_url, settings.tunnel_metrics_url)
         bot = Bot(settings.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 

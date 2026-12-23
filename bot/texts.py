@@ -8,6 +8,8 @@ BTN_IN_APP = "📱 Ilovada ochish"
 BTN_REFRESH = "🔄 Qayta tekshirish"
 BTN_BACK_TO_LIST = "⬅️ Buyurtmalar ro'yxati"
 BTN_DETAILS = "📄 Batafsil"
+BTN_ACTIVE = "⬅️ Faol buyurtmalar"
+BTN_OPEN_3D = "🧊 3D modelni ochish"
 MENU_BUTTON = "Buyurtmalar"
 
 COMMANDS = [
@@ -32,6 +34,7 @@ ORDER_NOT_FOUND = "Buyurtma topilmadi."
 APP_NOT_READY = "Ilova hozircha ochilmayapti. Birozdan so'ng qayta urinib ko'ring."
 OPEN_APP = "Buyurtmalaringizni ilovada ko'rish uchun tugmani bosing 👇"
 PICK_ORDER = "Batafsil ko'rish uchun buyurtmani tanlang 👇"
+NO_FINISHED = "Tugallangan buyurtmalaringiz hozircha yo'q."
 UNLINKED = "Raqamingiz botdan uzildi. Qayta ulash uchun /start buyrug'ini yuboring."
 WAS_NOT_LINKED = "Raqamingiz botga ulanmagan. Boshlash uchun /start buyrug'ini yuboring."
 UNKNOWN = "Tushunmadim. Buyruqlar ro'yxati uchun /yordam ni yuboring."
@@ -43,7 +46,8 @@ HELP = (
     "/chiqish — telefon raqamini botdan uzish\n\n"
     "Buyurtmalar telefon raqamingiz bo'yicha topiladi. Raqam buyurtma berishda "
     "menejerga aytilgan raqam bilan bir xil bo'lishi kerak.\n\n"
-    "To'lovingiz qabul qilinganda yoki buyurtmangiz holati o'zgarganda bot sizga o'zi xabar yuboradi."
+    "To'lovingiz qabul qilinganda, buyurtmangiz holati o'zgarganda yoki uning 3D modeli tayyor "
+    "bo'lganda bot sizga o'zi xabar yuboradi."
 )
 
 
@@ -59,5 +63,10 @@ def no_orders(phone: str) -> str:
     )
 
 
-def have_orders(count: int) -> str:
-    return f"Sizda <b>{count} ta</b> buyurtma bor.\n\nUlarni qayerda ko'rmoqchisiz?"
+def have_orders(count: int, finished: int) -> str:
+    split = f" ({count - finished} tasi faol, {finished} tasi tugallangan)" if finished else ""
+    return f"Sizda <b>{count} ta</b> buyurtma bor{split}.\n\nUlarni qayerda ko'rmoqchisiz?"
+
+
+def btn_finished(count: int) -> str:
+    return f"🗂 Tugallangan buyurtmalar ({count})"

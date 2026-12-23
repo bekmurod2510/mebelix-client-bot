@@ -17,10 +17,11 @@ class MesUnavailable(Exception):
 
 
 class MesClient:
-    def __init__(self, base_url: str, token: str, http: aiohttp.ClientSession) -> None:
+    def __init__(self, base_url: str, token: str, http: aiohttp.ClientSession, public_url: str = "") -> None:
         self._base = f"{base_url}/api/v1/mijoz-bot"
         self._headers = {"Authorization": f"Bearer {token}"}
         self._http = http
+        self._public = public_url
 
     async def _post(self, path: str, phone: str) -> dict[str, Any] | None:
         try:
@@ -35,13 +36,32 @@ class MesClient:
             log.error("MES %s unreachable: %r", path, e)
             raise MesUnavailable(str(e)) from e
 
+    def _with_link(self, order: dict[str, Any]) -> dict[str, Any]:
+        """Adds `link_3d`: the address of MES's public 3D page for this order, or None.
+
+        MES gives only the token, and only when staff opened the link and the order has a
+        model. The page itself is MES's own (`/3d/<token>`): it needs no login, so whoever
+        the customer forwards the link to can open it too.
+        """
+        token = order.get("share_token")
+        order["link_3d"] = f"{self._public}/3d/{token}" if token and self._public else None
+        return order
+
     async def orders(self, phone: str) -> dict[str, Any]:
         """`{"topildi": bool, "full_name": str | None, "buyurtmalar": [...]}`"""
         data = await self._post("/buyurtmalar", phone)
         if data is None:
             raise MesUnavailable("order list returned 404 - is the MES bot API deployed?")
+        for order in data["buyurtmalar"]:
+            self._with_link(order)
         return data
 
     async def order(self, phone: str, order_id: int) -> dict[str, Any] | None:
         """One order with payments and stages, or None if this phone does not own it."""
-        return await self._post(f"/buyurtmalar/{order_id}", phone)
+        data = await self._post(f"/buyurtmalar/{order_id}", phone)
+        return None if data is None else self._with_link(data)
+
+    async def cutmap(self, phone: str, order_id: int) -> dict[str, Any] | None:
+        """The order's cutting map (`materiallar` is empty while there is none), or None if
+        this phone does not own the order."""
+        return await self._post(f"/buyurtmalar/{order_id}/kroy", phone)

@@ -3,8 +3,9 @@
 A Telegram bot for the customers of a furniture workshop that runs on MebeliX MES.
 A customer shares their phone number once and can then see their orders: what stage each
 one is at, how much they have paid (including the deposit paid before work started) and how
-much is left. The same data is available two ways: as messages in the chat, and as a
-Telegram Mini App with a small dashboard.
+much is left, the note the manager wrote on the order, the cutting map, and a link to the
+3D model. The same data is available two ways: as messages in the chat, and as a Telegram
+Mini App.
 
 The bot is a separate service. It never touches the MES database: it reads orders through a
 small read-only API on the MES side (see [`mes-integration/`](mes-integration/README.md)).
@@ -29,11 +30,36 @@ small read-only API on the MES side (see [`mes-integration/`](mes-integration/RE
    orders of the client with that phone.
 3. Either **"Sizda hozircha buyurtmalar yo'q"**, or **"Sizda N ta buyurtma bor"** with two buttons:
    - **📋 Chatda ko'rish** – the orders are sent as a message; each order has a button for its details.
-   - **📱 Ilovada ochish** – opens the Mini App: a list of orders, each one opens its details,
-     with a button back to the list.
+   - **📱 Ilovada ochish** – opens the Mini App.
 
-After that the bot also tells them, unprompted, when a payment is received or an order moves
-to another stage (see [Notifications](#notifications)).
+After that the bot also tells them, unprompted, when a payment is received, an order moves
+to another stage, or its 3D model link is opened (see [Notifications](#notifications)).
+
+**Active and finished orders.** Orders that are delivered or cancelled are finished: nothing
+more will happen to them. They are kept out of the way. In the app they sit in a section
+"Tugallangan buyurtmalar" that is closed until tapped; in chat the list shows only the active
+ones and a button "🗂 Tugallangan buyurtmalar (N)". A finished order still opens in full: when
+it was received, every payment with its date, and the stages it went through. An order that is
+ready ("Tayyor") counts as active, because the customer still has to collect it and may still
+owe money.
+
+**One page per subject in the app.** An order opens as a short overview (status, the note,
+what is still owed) with a menu; each item is a page of its own, with Telegram's Back button
+leading back:
+
+| Page | What is on it |
+| --- | --- |
+| To'lovlar | What is owed, then every payment, oldest first: date, how it was paid (Naqd / Karta / Bank o'tkazmasi), amount, and what was still owed right after it. A customer can pay in as many parts as they like; each one is a row |
+| Bosqichlar | The order's path with the date each step was reached, and progress at each production post |
+| Mahsulotlar | The products in the order |
+| Kesish xaritasi | The cutting map (kroy): one sheet at a time, drawn to scale, with each part's number and size; tapping a part shows its name. Shown only when the order has a map |
+| 3D model | Buttons to open, share and copy the link to the order's 3D model. Shown only when there is a link (below) |
+
+**3D model link.** MES already has a public 3D page for an order, `<MES address>/3d/<token>`,
+that needs no login. Staff open that link in MES ("Havolani ochish") once a model is
+uploaded. The bot does not copy the viewer: it passes the link on, in the chat (as text, so
+it can be forwarded) and on the app's 3D page. Whoever the customer sends it to can open it
+too. For this the bot must know where MES is reachable from the internet: `MES_PUBLIC_URL`.
 
 All customer-facing text is Uzbek. Commands: `/start`, `/buyurtmalar`, `/ilova`, `/yordam`, `/chiqish`.
 
@@ -59,6 +85,22 @@ To try it with data, create demo orders in the **local** MES for the number you 
 ```
 
 Then press **🔄 Qayta tekshirish** in the chat.
+
+To give one of those orders a cutting map, load a `.project` file into it the way the
+technologist's upload does (the order must be with the technologist, e.g. the demo order in
+"Loyihalanmoqda"):
+
+```bash
+docker cp dev/demo_kroy.py mebelix-mes-system-api-1:/tmp/demo_kroy.py
+docker exec -e PYTHONPATH=/app/backend mebelix-mes-system-api-1 python /tmp/demo_kroy.py B-2026-014
+```
+
+It uses a sample file that ships with MES. That sample is not optimised in GibLab, so it has
+no map of its own and the script lays the parts out itself; pass the path of a real optimised
+`.project` (inside the container) as a second argument to see a real map.
+
+For the 3D link, set `MES_PUBLIC_URL` in `.env` (locally `http://localhost:3000`), upload a
+Bazis `.b3d` model for the order in MES and press "Havolani ochish" there.
 
 ## The HTTPS address (Cloudflare tunnel)
 
@@ -97,9 +139,14 @@ docker compose -f docker-compose.yml -f docker-compose.named-tunnel.yml up -d
 - **Whose order:** MES itself checks that the order belongs to a client with that phone and
   answers 404 otherwise, so the bot cannot be tricked into showing someone else's order.
 
+- **The 3D link is not protected, by design.** It is a capability link: no login, no expiry,
+  anyone who has it can open it, and the customer is told so. It shows geometry only (no
+  name, phone, price or production state). Staff can close or replace it in MES at any time;
+  the bot never opens one.
+
 The bot stores who is linked (`tg_user`: Telegram id, phone, name, time) and, for notifications,
-the status and paid amount it last announced per order (`order_seen`). Everything shown to a
-customer is read from MES at that moment.
+the status, paid amount and 3D link it last announced per order (`order_seen`). Everything
+shown to a customer is read from MES at that moment.
 
 ## Layout
 
@@ -112,11 +159,11 @@ customer is read from MES at that moment.
 | `bot/mes.py` | Client for the MES bot API |
 | `bot/web.py`, `bot/tma.py` | Mini App server and launch-data check |
 | `bot/public_url.py` | Finds the tunnel address and keeps Telegram pointed at it |
-| `bot/notifier.py` | Payment and stage-change messages (compares MES with what was last announced) |
+| `bot/notifier.py` | Payment, stage-change and 3D-link messages (compares MES with what was last announced) |
 | `bot/storage.py` | SQLite: Telegram id ↔ phone, and what each customer was last told |
 | `webapp/` | The Mini App page (plain HTML/CSS/JS, no build step) |
 | `mes-integration/` | The MES-side endpoint this bot needs, ready to port into MES |
-| `dev/` | Local-only helpers: demo orders and demo payments for a local MES |
+| `dev/` | Local-only helpers: demo orders, demo payments and a demo cutting map for a local MES |
 
 ## Running next to MES on a server
 
@@ -137,15 +184,19 @@ The bot messages a customer by itself when:
 - **a payment is received** – "To'lovingiz qabul qilindi" with the amount, the total paid so far
   and what is left (or "to'liq to'landi");
 - **an order moves to another stage** – "buyurtmangiz holati o'zgardi: …";
-- **a payment is corrected** – a refund, or a mistaken receipt was reversed in MES.
+- **a payment is corrected** – a refund, or a mistaken receipt was reversed in MES;
+- **the 3D model link is opened** – "buyurtmangizning 3D modeli tayyor" with the link. It is sent
+  again if staff replace the link, because the old address stops working. Closing the link
+  sends nothing, and a cancelled order's link is not sent.
 
 MES is still only read. Every `NOTIFY_INTERVAL` seconds (default 30) the bot asks MES for each
-linked customer's orders and compares the paid amount and status with what it last told that
-customer (`bot/notifier.py`, table `order_seen`). Consequences worth knowing:
+linked customer's orders and compares the paid amount, status and 3D link with what it last
+told that customer (`bot/notifier.py`, table `order_seen`). Consequences worth knowing:
 
 - A message arrives up to one interval after the cashier saves the payment.
 - Several payments on one order inside one interval arrive as a single message with their sum.
 - The first look at a newly linked customer is recorded silently, so linking sends no old news.
+  The same holds for links that were already open when the bot was upgraded to track them.
 - If Telegram cannot be reached the change is retried on the next round; a customer who blocked
   the bot is skipped.
 - It costs one MES request per linked customer per round. Fine for hundreds of customers; past

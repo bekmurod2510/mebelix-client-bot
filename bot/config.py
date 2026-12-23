@@ -13,6 +13,9 @@ class Settings:
     mes_api_url: str
     #: Service token; the same value as `MIJOZ_BOT_API_TOKEN` in the MES `.env`
     mes_api_token: str
+    #: Address of the MES web app as a customer's browser reaches it, without a trailing slash.
+    #: Used only to build 3D model links (`<this>/3d/<token>`). Empty: no 3D links are offered.
+    mes_public_url: str
     #: SQLite file that keeps Telegram user ↔ phone links
     db_path: str
     web_host: str
@@ -40,6 +43,7 @@ def load() -> Settings:
         bot_token=_required("BOT_TOKEN"),
         mes_api_url=_required("MES_API_URL").rstrip("/"),
         mes_api_token=_required("MES_API_TOKEN"),
+        mes_public_url=os.environ.get("MES_PUBLIC_URL", "").strip().rstrip("/"),
         db_path=os.environ.get("DB_PATH", "/data/bot.sqlite3"),
         web_host=os.environ.get("WEB_HOST", "0.0.0.0"),
         web_port=int(os.environ.get("WEB_PORT", "8080")),

@@ -25,6 +25,22 @@ STATUS = {
     "cancelled": ("Bekor qilingan", "❌"),
 }
 
+#: Nothing more will happen to these orders. They are kept out of the way, in their own
+#: closed section, and still open in full. "Tayyor" is NOT here: the customer still has to
+#: collect it and may still owe money.
+FINISHED = ("delivered", "cancelled")
+
+#: Which MES timestamp says when an order reached a step (there is none for "technical_review")
+STEP_DATE = {
+    "draft": "created_at",
+    "production": "production_started_at",
+    "completed": "completed_at",
+    "delivered": "delivered_at",
+}
+
+#: Where the money was received (`KassaHisob.tur` in MES) -> customer wording
+METHOD = {"naqd": "Naqd", "karta": "Karta", "bank": "Bank o'tkazmasi"}
+
 
 def _som(value: str | None) -> int | None:
     return None if value is None else int(Decimal(value).to_integral_value())
@@ -55,7 +71,10 @@ def order_brief(o: dict[str, Any]) -> dict[str, Any]:
         "number": o["number"],
         "status": status,
         "status_text": STATUS.get(status, (o.get("status_label", status), "•"))[0],
+        #: Still being made (decides whether the deadline countdown is shown)
         "active": active,
+        #: Belongs in the closed "Tugallangan" section
+        "finished": status in FINISHED,
         "created": _day(o["created_at"]),
         "deadline": _day(o["deadline"]),
         #: Only while the order is still being made; negative means the deadline has passed
@@ -64,18 +83,22 @@ def order_brief(o: dict[str, Any]) -> dict[str, Any]:
         "paid": _som(o["tolangan"]) or 0,
         "left": _som(o["qolgan"]),
         "progress": o["tayyorlik_foiz"],
+        #: Address of the public 3D page, or None (see `MesClient._with_link`)
+        "link3d": o.get("link_3d"),
     }
 
 
 def order_list(data: dict[str, Any]) -> dict[str, Any]:
     orders = [order_brief(o) for o in data["buyurtmalar"]]
     live = [o for o in orders if o["status"] != "cancelled"]
+    finished = sum(1 for o in orders if o["finished"])
     return {
         "full_name": data.get("full_name"),
         "orders": orders,
         "totals": {
             "count": len(orders),
-            "active": sum(1 for o in orders if o["active"]),
+            "active": len(orders) - finished,
+            "finished": finished,
             "left": sum(o["left"] or 0 for o in live),
         },
     }
@@ -88,8 +111,11 @@ def order_detail(o: dict[str, Any]) -> dict[str, Any]:
     finished = status == STEPS[-1]
     out.update(
         {
+            "note": o.get("izoh"),
             "deposit": _som(o["boshlangunga_qadar"]) or 0,
             "advance": _som(o["avans"]) or 0,
+            #: What was still owed after the hand-written advance; the payments continue from it
+            "advance_left": _som(o.get("avans_qolgan")),
             "started": _day(o["production_started_at"]),
             "completed": _day(o["completed_at"]),
             "delivered": _day(o["delivered_at"]),
@@ -98,15 +124,67 @@ def order_detail(o: dict[str, Any]) -> dict[str, Any]:
                 {
                     "text": STATUS[key][0],
                     "state": "todo" if at < 0 or i > at else ("current" if i == at and not finished else "done"),
+                    #: When the order got here; None for a step not reached or with no timestamp in MES
+                    "date": _day(o.get(STEP_DATE[key])) if key in STEP_DATE and 0 <= i <= at else None,
                 }
                 for i, key in enumerate(STEPS)
             ],
             "products": [{"name": p["name"], "count": p["count"]} for p in o["mahsulotlar"]],
             "stages": [{"name": s["nom"], "done": s["bajarildi"], "total": s["jami"]} for s in o["bosqichlar"]],
-            "payments": [{"date": _day(t["sana"]), "amount": _som(t["summa"])} for t in o["tolovlar"]],
+            "payments": [
+                {
+                    "date": _day(t["sana"]),
+                    "amount": _som(t["summa"]),
+                    "method": METHOD.get(t.get("hisob_tur") or ""),
+                    #: Still owed right after this payment
+                    "left": _som(t.get("qolgan")),
+                }
+                for t in o["tolovlar"]
+            ],
+            "has_cutmap": bool(o.get("kroy_bor")),
         }
     )
     return out
+
+
+def cutmap(data: dict[str, Any]) -> dict[str, Any]:
+    """The cutting map as the Mini App draws it: sheets per material, parts as rectangles in mm."""
+
+    def mm(value: float) -> float:
+        return round(value, 1)
+
+    return {
+        "number": data["number"],
+        "materials": [
+            {
+                "name": m["nom"],
+                "sheets": [
+                    {
+                        "no": s["no"],
+                        "length": mm(s["uzunlik"]),
+                        "width": mm(s["eni"]),
+                        #: How many identical sheets are cut to this drawing
+                        "count": s["soni"],
+                        "parts": [
+                            {
+                                "x": mm(c["x"]),
+                                "y": mm(c["y"]),
+                                "w": mm(c["w"]),
+                                "h": mm(c["h"]),
+                                "num": c["raqam"],
+                                "name": c["nom"],
+                                "rot": c["burilgan"],
+                                "waste": c["atxot"],
+                            }
+                            for c in s["detallar"]
+                        ],
+                    }
+                    for s in m["listlar"]
+                ],
+            }
+            for m in data["materiallar"]
+        ],
+    }
 
 
 # ───────────────────────── chat rendering (Telegram HTML) ─────────────────────────
@@ -141,10 +219,13 @@ def _deadline_line(o: dict[str, Any]) -> str | None:
     return line
 
 
-def chat_list(listing: dict[str, Any]) -> list[str]:
-    """The order list as one or more messages (Telegram caps a message at 4096 characters)."""
+def chat_list(listing: dict[str, Any], finished: bool = False) -> list[str]:
+    """One section of the order list as one or more messages (Telegram caps a message at 4096
+    characters): the orders still in progress, or with `finished` the closed ones."""
     blocks = []
     for o in listing["orders"]:
+        if o["finished"] != finished:
+            continue
         emoji = STATUS.get(o["status"], ("", "•"))[1]
         rows = [f"{emoji} <b>{_esc(o['number'])}</b> · {_status_line(o)}"]
         if (d := _deadline_line(o)) and o["active"]:
@@ -155,9 +236,13 @@ def chat_list(listing: dict[str, Any]) -> list[str]:
             rows.append("Qoldi: " + (money(o["left"]) if o["left"] > 0 else "to'liq to'langan ✅"))
         blocks.append("\n".join(rows))
 
-    head = f"<b>Buyurtmalaringiz: {listing['totals']['count']} ta</b>"
-    if listing["totals"]["left"] > 0:
-        head += f"\nUmumiy qoldiq: <b>{money(listing['totals']['left'])}</b>"
+    totals = listing["totals"]
+    if finished:
+        head = f"<b>Tugallangan buyurtmalar: {totals['finished']} ta</b>"
+    else:
+        head = f"<b>Faol buyurtmalar: {totals['active']} ta</b>" if blocks else "<b>Faol buyurtmalaringiz yo'q.</b>"
+        if totals["left"] > 0:
+            head += f"\nUmumiy qoldiq: <b>{money(totals['left'])}</b>"
     messages, current = [], head
     for block in blocks:
         if len(current) + len(block) + 2 > 3800:
@@ -169,6 +254,13 @@ def chat_list(listing: dict[str, Any]) -> list[str]:
     return messages
 
 
+def _payment_line(label: str, amount: int, left: int | None) -> str:
+    line = f"{label} — {money(amount)}" if amount >= 0 else f"{label} — qaytarildi: {money(-amount)}"
+    if left is not None:
+        line += f" (qoldi: {money(left)})" if left > 0 else " (to'liq to'landi)"
+    return line
+
+
 def chat_detail(o: dict[str, Any]) -> str:
     emoji = STATUS.get(o["status"], ("", "•"))[1]
     rows = [f"{emoji} <b>{_esc(o['number'])}</b>", f"Holati: <b>{_status_line(o)}</b>"]
@@ -176,9 +268,16 @@ def chat_detail(o: dict[str, Any]) -> str:
         rows.append(f"Qabul qilingan: {o['created']}")
     if (d := _deadline_line(o)) and o["status"] != "cancelled":
         rows.append(d)
-    for label, key in (("Topshirilgan", "delivered"), ("Bekor qilingan", "cancelled")):
+    for label, key in (
+        ("Ish boshlangan", "started"),
+        ("Tayyor bo'lgan", "completed"),
+        ("Topshirilgan", "delivered"),
+        ("Bekor qilingan", "cancelled"),
+    ):
         if o[key]:
             rows.append(f"{label}: {o[key]}")
+    if o["note"]:
+        rows += ["", f"<b>Izoh:</b> {_esc(o['note'][:700])}"]
 
     rows += ["", "<b>To'lov</b>", f"Jami: {money(o['amount'])}", f"To'langan: {money(o['paid'])}"]
     if o["deposit"] > 0:
@@ -188,12 +287,10 @@ def chat_detail(o: dict[str, Any]) -> str:
 
     history = []
     if o["advance"] > 0:
-        history.append(f"Boshlang'ich to'lov — {money(o['advance'])}")
+        history.append(_payment_line("Boshlang'ich to'lov", o["advance"], o["advance_left"]))
     for p in o["payments"]:
-        if p["amount"] >= 0:
-            history.append(f"{p['date']} — {money(p['amount'])}")
-        else:
-            history.append(f"{p['date']} — qaytarildi: {money(-p['amount'])}")
+        label = p["date"] + (f" · {p['method']}" if p["method"] else "")
+        history.append(_payment_line(label, p["amount"], p["left"]))
     if history:
         rows += ["", "<b>To'lovlar tarixi</b>", *history]
 
@@ -204,7 +301,20 @@ def chat_detail(o: dict[str, Any]) -> str:
     if o["products"]:
         rows += ["", "<b>Mahsulotlar</b>"]
         rows += [f"• {_esc(p['name'])}" + (f" × {p['count']}" if p["count"] > 1 else "") for p in o["products"][:30]]
+
+    if o["has_cutmap"]:
+        rows += ["", "📐 Kesish xaritasi (kroy) ilovada ko'rinadi."]
+    if o["link3d"]:
+        rows += ["", *_link_lines(o)]
     return "\n".join(rows)[:4000]
+
+
+def _link_lines(o: dict[str, Any]) -> list[str]:
+    """The 3D link as plain text, so it can be copied and survives forwarding the message."""
+    return [
+        f"🧊 <b>3D model:</b> {_esc(o['link3d'])}",
+        "Havola ochiq — kimga yuborsangiz, u ham ko'ra oladi.",
+    ]
 
 
 # ───────────────────────── notifications ─────────────────────────
@@ -239,3 +349,8 @@ def chat_payment_corrected(o: dict[str, Any]) -> str:
 def chat_status_changed(o: dict[str, Any]) -> str:
     emoji = STATUS.get(o["status"], ("", "•"))[1]
     return f"{emoji} <b>{_esc(o['number'])}</b> buyurtmangiz holati o'zgardi: <b>{o['status_text']}</b>"
+
+
+def chat_link_3d(o: dict[str, Any]) -> str:
+    """The 3D link was opened for this order, or replaced by a new one (the old one is dead then)."""
+    return "\n".join([f"<b>{_esc(o['number'])}</b> buyurtmangizning 3D modeli tayyor.", "", *_link_lines(o)])

@@ -95,12 +95,25 @@ def create_app(settings: Settings, storage: Storage, mes: MesClient) -> web.Appl
             return _error(404, "not_found", "Buyurtma topilmadi.")
         return web.json_response(view.order_detail(data))
 
+    async def cutmap(request: web.Request) -> web.Response:
+        phone = await phone_or_error(request)
+        if isinstance(phone, web.Response):
+            return phone
+        try:
+            data = await mes.cutmap(phone, int(request.match_info["order_id"]))
+        except MesUnavailable:
+            return _error(502, "mes", "Tizim bilan bog'lanib bo'lmadi. Birozdan so'ng qayta urinib ko'ring.")
+        if data is None:
+            return _error(404, "not_found", "Buyurtma topilmadi.")
+        return web.json_response(view.cutmap(data))
+
     app = web.Application(middlewares=[_headers])
     app.router.add_get("/", index)
     app.router.add_get("/favicon.ico", favicon)
     app.router.add_get("/healthz", healthz)
     app.router.add_get("/api/orders", orders)
     app.router.add_get(r"/api/orders/{order_id:\d+}", order)
+    app.router.add_get(r"/api/orders/{order_id:\d+}/cutmap", cutmap)
     app.router.add_static("/static/", WEBAPP_DIR / "static")
     return app
 
