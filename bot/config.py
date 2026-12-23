@@ -24,6 +24,8 @@ class Settings:
     tunnel_metrics_url: str
     #: How long a Mini App launch stays valid, seconds
     init_data_ttl: int
+    #: How often MES is checked for new payments and stage changes, seconds. 0 turns notifications off.
+    notify_interval: int
 
 
 def _required(name: str) -> str:
@@ -44,4 +46,5 @@ def load() -> Settings:
         public_url=os.environ.get("PUBLIC_URL", "").strip().rstrip("/"),
         tunnel_metrics_url=os.environ.get("TUNNEL_METRICS_URL", "").strip().rstrip("/"),
         init_data_ttl=int(os.environ.get("INIT_DATA_TTL", "86400")),
+        notify_interval=int(os.environ.get("NOTIFY_INTERVAL", "30")),
     )

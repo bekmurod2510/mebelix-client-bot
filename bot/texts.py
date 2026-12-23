@@ -7,6 +7,7 @@ BTN_IN_CHAT = "📋 Chatda ko'rish"
 BTN_IN_APP = "📱 Ilovada ochish"
 BTN_REFRESH = "🔄 Qayta tekshirish"
 BTN_BACK_TO_LIST = "⬅️ Buyurtmalar ro'yxati"
+BTN_DETAILS = "📄 Batafsil"
 MENU_BUTTON = "Buyurtmalar"
 
 COMMANDS = [
@@ -41,7 +42,8 @@ HELP = (
     "/ilova — buyurtmalarni ilovada ochish\n"
     "/chiqish — telefon raqamini botdan uzish\n\n"
     "Buyurtmalar telefon raqamingiz bo'yicha topiladi. Raqam buyurtma berishda "
-    "menejerga aytilgan raqam bilan bir xil bo'lishi kerak."
+    "menejerga aytilgan raqam bilan bir xil bo'lishi kerak.\n\n"
+    "To'lovingiz qabul qilinganda yoki buyurtmangiz holati o'zgarganda bot sizga o'zi xabar yuboradi."
 )
 
 

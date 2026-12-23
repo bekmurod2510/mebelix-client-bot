@@ -32,6 +32,9 @@ small read-only API on the MES side (see [`mes-integration/`](mes-integration/RE
    - **📱 Ilovada ochish** – opens the Mini App: a list of orders, each one opens its details,
      with a button back to the list.
 
+After that the bot also tells them, unprompted, when a payment is received or an order moves
+to another stage (see [Notifications](#notifications)).
+
 All customer-facing text is Uzbek. Commands: `/start`, `/buyurtmalar`, `/ilova`, `/yordam`, `/chiqish`.
 
 ## Run it locally
@@ -94,8 +97,9 @@ docker compose -f docker-compose.yml -f docker-compose.named-tunnel.yml up -d
 - **Whose order:** MES itself checks that the order belongs to a client with that phone and
   answers 404 otherwise, so the bot cannot be tricked into showing someone else's order.
 
-The bot stores one table (`tg_user`: Telegram id, phone, name, time). Orders and money are
-read from MES on every request and are never cached.
+The bot stores who is linked (`tg_user`: Telegram id, phone, name, time) and, for notifications,
+the status and paid amount it last announced per order (`order_seen`). Everything shown to a
+customer is read from MES at that moment.
 
 ## Layout
 
@@ -108,10 +112,11 @@ read from MES on every request and are never cached.
 | `bot/mes.py` | Client for the MES bot API |
 | `bot/web.py`, `bot/tma.py` | Mini App server and launch-data check |
 | `bot/public_url.py` | Finds the tunnel address and keeps Telegram pointed at it |
-| `bot/storage.py` | SQLite: Telegram id ↔ phone |
+| `bot/notifier.py` | Payment and stage-change messages (compares MES with what was last announced) |
+| `bot/storage.py` | SQLite: Telegram id ↔ phone, and what each customer was last told |
 | `webapp/` | The Mini App page (plain HTML/CSS/JS, no build step) |
 | `mes-integration/` | The MES-side endpoint this bot needs, ready to port into MES |
-| `dev/` | Local-only helpers: demo data for a local MES |
+| `dev/` | Local-only helpers: demo orders and demo payments for a local MES |
 
 ## Running next to MES on a server
 
@@ -125,11 +130,35 @@ The compose file is written to sit beside MES on the same host:
 - Memory, measured idle: about 170 MB for `client-bot` (importing aiogram alone accounts for
   ~125 MB of it) and about 17 MB for the tunnel.
 
-## Not built yet
+## Notifications
 
-Notifications ("you paid X", "your order moved to stage Y"). The clean way is for MES to
-record such events when they happen and for the bot to fetch and acknowledge them; that
-needs a second, small change on the MES side and is not part of this version.
+The bot messages a customer by itself when:
+
+- **a payment is received** – "To'lovingiz qabul qilindi" with the amount, the total paid so far
+  and what is left (or "to'liq to'landi");
+- **an order moves to another stage** – "buyurtmangiz holati o'zgardi: …";
+- **a payment is corrected** – a refund, or a mistaken receipt was reversed in MES.
+
+MES is still only read. Every `NOTIFY_INTERVAL` seconds (default 30) the bot asks MES for each
+linked customer's orders and compares the paid amount and status with what it last told that
+customer (`bot/notifier.py`, table `order_seen`). Consequences worth knowing:
+
+- A message arrives up to one interval after the cashier saves the payment.
+- Several payments on one order inside one interval arrive as a single message with their sum.
+- The first look at a newly linked customer is recorded silently, so linking sends no old news.
+- If Telegram cannot be reached the change is retried on the next round; a customer who blocked
+  the bot is skipped.
+- It costs one MES request per linked customer per round. Fine for hundreds of customers; past
+  that, MES should publish changes itself (an events feed) rather than be polled.
+
+To see one locally, take a payment for an order of a linked customer: in MES open **Kassa**,
+pick the order, choose *Avans*, enter the amount and pay by card (cash needs an open shift).
+Or from the command line, using MES's own payment function:
+
+```bash
+docker cp dev/demo_payment.py mebelix-mes-system-api-1:/tmp/demo_payment.py
+docker exec -e PYTHONPATH=/app/backend mebelix-mes-system-api-1 python /tmp/demo_payment.py B-2026-014 5000000
+```
 
 ## Checks
 

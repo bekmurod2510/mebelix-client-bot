@@ -101,6 +101,8 @@ Against a local MES (`docker-compose.local.yml`) with demo data from `dev/seed_d
 - The path is under `/api/v1/…`, so the current reverse-proxy rules send it to the office API
   role. If the bot runs on the MES docker network it can call `http://api:8000` directly, and
   the path can then be closed to the public internet at the proxy.
-- Notifications (payment received, stage changed) are not part of this change. They would need
-  MES to record events at the points where payments and status changes are committed, plus a
-  fetch/acknowledge pair of endpoints; that part **does** write (to a new events table only).
+- Notifications (payment received, stage changed) need **nothing more** from MES: the bot polls
+  the list endpoint above and compares the result with what it last announced. If the number of
+  linked customers grows into the thousands, replace polling with an events feed: MES records an
+  event where payments and status changes are committed, and the bot fetches and acknowledges
+  them. That version does write in MES (to a new events table only).

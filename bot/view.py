@@ -205,3 +205,37 @@ def chat_detail(o: dict[str, Any]) -> str:
         rows += ["", "<b>Mahsulotlar</b>"]
         rows += [f"• {_esc(p['name'])}" + (f" × {p['count']}" if p["count"] > 1 else "") for p in o["products"][:30]]
     return "\n".join(rows)[:4000]
+
+
+# ───────────────────────── notifications ─────────────────────────
+
+
+def _balance_lines(o: dict[str, Any]) -> list[str]:
+    rows = [f"Jami to'langan: {money(o['paid'])}"]
+    if o["left"] is not None:
+        rows.append(f"Qoldi: {money(o['left'])}" if o["left"] > 0 else "Buyurtma to'liq to'landi ✅")
+    return rows
+
+
+def chat_payment(o: dict[str, Any], received: int) -> str:
+    """`o` is an order as `order_brief` gives it; `received` is how much the paid amount grew."""
+    rows = [
+        "✅ <b>To'lovingiz qabul qilindi</b>",
+        "",
+        f"Buyurtma: <b>{_esc(o['number'])}</b>",
+        f"To'landi: <b>{money(received)}</b>",
+        *_balance_lines(o),
+    ]
+    return "\n".join(rows)
+
+
+def chat_payment_corrected(o: dict[str, Any]) -> str:
+    """The paid amount went DOWN: a refund, or a mistaken receipt was reversed. An earlier
+    "payment received" message may now be wrong, so the customer is told the current figures."""
+    rows = ["ℹ️ <b>To'lov ma'lumoti tuzatildi</b>", "", f"Buyurtma: <b>{_esc(o['number'])}</b>", *_balance_lines(o)]
+    return "\n".join(rows)
+
+
+def chat_status_changed(o: dict[str, Any]) -> str:
+    emoji = STATUS.get(o["status"], ("", "•"))[1]
+    return f"{emoji} <b>{_esc(o['number'])}</b> buyurtmangiz holati o'zgardi: <b>{o['status_text']}</b>"

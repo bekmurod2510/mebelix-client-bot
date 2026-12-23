@@ -1,9 +1,10 @@
 """Entry point: `python -m bot`.
 
-One process runs three things side by side:
+One process runs four things side by side:
   * the Telegram bot (long polling - it calls Telegram, so it needs no public address);
   * the Mini App web server;
-  * the watcher that keeps Telegram pointed at the Mini App's public HTTPS address.
+  * the watcher that keeps Telegram pointed at the Mini App's public HTTPS address;
+  * the notifier that tells customers about new payments and stage changes.
 """
 
 import asyncio
@@ -17,6 +18,7 @@ from aiogram.types import BotCommand
 
 from bot import config, handlers, texts, web
 from bot.mes import MesClient
+from bot.notifier import Notifier
 from bot.public_url import PublicUrl
 from bot.storage import Storage
 
@@ -57,6 +59,7 @@ async def main() -> None:
 
         runner = await web.start(web.create_app(settings, storage, mes), settings.web_host, settings.web_port)
         watcher = asyncio.create_task(public.watch(bot, http))
+        notifier = asyncio.create_task(Notifier(bot, storage, mes, public, settings.notify_interval).run())
         try:
             await _set_commands(bot)
             # Long polling and a webhook cannot both be active; clear one left by an earlier setup.
@@ -66,6 +69,7 @@ async def main() -> None:
             await dispatcher.start_polling(bot, allowed_updates=dispatcher.resolve_used_update_types())
         finally:
             watcher.cancel()
+            notifier.cancel()
             await runner.cleanup()
             await bot.session.close()
             storage.close()

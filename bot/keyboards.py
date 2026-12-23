@@ -55,6 +55,14 @@ def order_buttons(orders: list[dict[str, Any]], app_url: str | None) -> InlineKe
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def notification(order_id: int, app_url: str | None) -> InlineKeyboardMarkup:
+    """Under a "payment received" / "stage changed" message: open that order."""
+    rows = [[InlineKeyboardButton(text=texts.BTN_DETAILS, callback_data=f"order:{order_id}")]]
+    if app := _app_button(app_url):
+        rows.append(app)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 def detail(app_url: str | None) -> InlineKeyboardMarkup:
     rows = [[InlineKeyboardButton(text=texts.BTN_BACK_TO_LIST, callback_data="orders")]]
     if app := _app_button(app_url):

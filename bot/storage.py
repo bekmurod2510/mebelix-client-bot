@@ -1,7 +1,11 @@
-"""The bot's own database: which Telegram account has confirmed which phone number.
+"""The bot's own database.
 
-This is the only thing the bot stores. Orders, clients and payments stay in MES and are
-read from it on every request, so there is nothing here that can go stale.
+* `tg_user`: which Telegram account has confirmed which phone number.
+* `order_seen`: for notifications, the status and paid amount of each order as that customer
+  was last told. It is a memory of what was already announced, not a copy of MES data:
+  everything shown to a customer is still read from MES at that moment.
+* `baseline`: customers whose orders have been recorded once, so that linking an account
+  does not produce a burst of old news.
 """
 
 import asyncio
@@ -18,6 +22,17 @@ CREATE TABLE IF NOT EXISTS tg_user (
     linked_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_tg_user_phone ON tg_user (phone);
+CREATE TABLE IF NOT EXISTS order_seen (
+    tg_id    INTEGER NOT NULL,
+    order_id INTEGER NOT NULL,
+    status   TEXT NOT NULL,
+    paid     INTEGER NOT NULL,
+    PRIMARY KEY (tg_id, order_id)
+);
+CREATE TABLE IF NOT EXISTS baseline (
+    tg_id INTEGER PRIMARY KEY,
+    at    TEXT NOT NULL
+);
 """
 
 
@@ -46,6 +61,8 @@ class Storage:
         return rows[0][0] if rows else None
 
     async def link(self, tg_id: int, phone: str, first_name: str | None, username: str | None) -> None:
+        # A (re)link may be a different phone: whatever was announced before no longer applies.
+        await self._forget_orders(tg_id)
         await self._run(
             "INSERT INTO tg_user (tg_id, phone, first_name, username, linked_at) VALUES (?, ?, ?, ?, ?) "
             "ON CONFLICT (tg_id) DO UPDATE SET phone = excluded.phone, first_name = excluded.first_name, "
@@ -56,7 +73,38 @@ class Storage:
     async def unlink(self, tg_id: int) -> bool:
         had = await self.phone_of(tg_id) is not None
         await self._run("DELETE FROM tg_user WHERE tg_id = ?", (tg_id,))
+        await self._forget_orders(tg_id)
         return had
+
+    # ───────── notifications ─────────
+
+    async def links(self) -> list[tuple[int, str]]:
+        """Every linked account: (Telegram id, phone)."""
+        return [(r[0], r[1]) for r in await self._run("SELECT tg_id, phone FROM tg_user ORDER BY tg_id")]
+
+    async def is_baselined(self, tg_id: int) -> bool:
+        return bool(await self._run("SELECT 1 FROM baseline WHERE tg_id = ?", (tg_id,)))
+
+    async def mark_baselined(self, tg_id: int) -> None:
+        await self._run(
+            "INSERT OR REPLACE INTO baseline (tg_id, at) VALUES (?, ?)",
+            (tg_id, datetime.now(UTC).isoformat(timespec="seconds")),
+        )
+
+    async def seen(self, tg_id: int) -> dict[int, tuple[str, int]]:
+        """order id -> (status, paid) as last announced to this customer."""
+        rows = await self._run("SELECT order_id, status, paid FROM order_seen WHERE tg_id = ?", (tg_id,))
+        return {r[0]: (r[1], r[2]) for r in rows}
+
+    async def save_seen(self, tg_id: int, order_id: int, status: str, paid: int) -> None:
+        await self._run(
+            "INSERT OR REPLACE INTO order_seen (tg_id, order_id, status, paid) VALUES (?, ?, ?, ?)",
+            (tg_id, order_id, status, paid),
+        )
+
+    async def _forget_orders(self, tg_id: int) -> None:
+        await self._run("DELETE FROM order_seen WHERE tg_id = ?", (tg_id,))
+        await self._run("DELETE FROM baseline WHERE tg_id = ?", (tg_id,))
 
     def close(self) -> None:
         self._db.close()
