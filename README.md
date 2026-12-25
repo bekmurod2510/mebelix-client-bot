@@ -32,28 +32,53 @@ small read-only API on the MES side (see [`mes-integration/`](mes-integration/RE
    - **📋 Chatda ko'rish** – the orders are sent as a message; each order has a button for its details.
    - **📱 Ilovada ochish** – opens the Mini App.
 
-After that the bot also tells them, unprompted, when a payment is received, an order moves
-to another stage, or its 3D model link is opened (see [Notifications](#notifications)).
+After that the bot also tells them, unprompted, about new orders, payments, stages, deadline and
+price changes, and the 3D model link (see [Notifications](#notifications)).
 
-**Active and finished orders.** Orders that are delivered or cancelled are finished: nothing
-more will happen to them. They are kept out of the way. In the app they sit in a section
-"Tugallangan buyurtmalar" that is closed until tapped; in chat the list shows only the active
-ones and a button "🗂 Tugallangan buyurtmalar (N)". A finished order still opens in full: when
-it was received, every payment with its date, and the stages it went through. An order that is
-ready ("Tayyor") counts as active, because the customer still has to collect it and may still
-owe money.
+**What is owed.** The total ("To'lashingiz kerak" in the app, "Umumiy qoldiq" in chat) is exactly
+the sum of the orders in view. An order the manager has not confirmed yet is not counted, because
+its price is not agreed, and neither is a cancelled one. A delivered order that is not paid off
+stays among the active ones until it is.
 
-**One page per subject in the app.** An order opens as a short overview (status, the note,
-what is still owed) with a menu; each item is a page of its own, with Telegram's Back button
-leading back:
+**Active and finished orders.** Orders that are cancelled, or delivered and paid off, are finished:
+nothing more will happen to them. They are kept out of the way: in the app behind a card
+"Tugallangan", in chat behind a button "🗂 Tugallangan buyurtmalar (N)". A finished order still
+opens in full: when it was received, every payment with its date, and the stages it went through.
+Orders that wait for the customer (ready to collect, or delivered with money still owed) are
+listed first.
+
+**The Mini App is made for people who have never used one.** Every page has one thing to look at
+first and at most one main button; everything that leads somewhere is the same card with a round
+arrow; anything else is one level deeper rather than further down. No text is under 16px (except
+inside the scaled cutting-map drawing) and nothing to tap is under 48px. There is no refresh
+button: coming back to the app loads fresh figures.
 
 | Page | What is on it |
 | --- | --- |
-| To'lovlar | What is owed, then every payment, oldest first: date, how it was paid (Naqd / Karta / Bank o'tkazmasi), amount, and what was still owed right after it. A customer can pay in as many parts as they like; each one is a row |
-| Bosqichlar | The order's path with the date each step was reached, and progress at each production post |
-| Mahsulotlar | The products in the order |
-| Kesish xaritasi | The cutting map (kroy): one sheet at a time, drawn to scale, with each part's number and size; tapping a part shows its name. Shown only when the order has a map |
-| 3D model | Buttons to open, share and copy the link to the order's 3D model. Shown only when there is a link (below) |
+| Buyurtmalaringiz | The total owed, then one card per order: its stage in words, its number, its deadline |
+| An order | Where it is now and what that means, what is owed, and a button "Qanday to'lash mumkin" |
+| Qanday to'lash mumkin | The card number with a copy button, and the address for paying in person |
+| Bog'lanish | The phone number, buttons to call, copy it or write on Telegram, the address and hours |
+| Batafsil | The manager's note, and cards to the five pages below |
+| – To'lovlar | Every payment, oldest first: amount, date, how it was paid (Naqd / Karta / Bank o'tkazmasi), and what was still owed right after it. A customer can pay in as many parts as they like; each one is a row |
+| – Bosqichlar | The order's path with the date each step was reached, and while it is being made, the workshop's own steps |
+| – Mahsulotlar | The products in the order |
+| – 3D model | Buttons to open, share and copy the link to the order's 3D model. Shown only when there is a link (below) |
+| – Kesish xaritasi | The cutting map (kroy): one sheet at a time, drawn to scale; tapping a part shows its name and size. Shown only when the order has a map |
+
+The card is adapted from the clickable card of the [NHS design system](https://service-manual.nhs.uk/design-system/components/card)
+(MIT) and the icons are [Lucide](https://lucide.dev) (ISC); both notices are in `webapp/static/licenses.txt`.
+
+**Workshop steps in plain words.** MES names its posts in workshop terms. `POST` in `bot/view.py`
+translates them, for example Arra → "Kesish", Kromka → "Chetlarini qoplash", TMO → "Omborga joylash".
+A post that is not in the list keeps its MES name.
+
+**Contact and payment details** are settings, because MES does not hold them: `CONTACT_PHONE`,
+`CONTACT_TELEGRAM`, `PAY_CARD`, `PAY_CARD_HOLDER`, `WORKSHOP_ADDRESS`, `WORKSHOP_HOURS`. What is
+empty is not shown.
+
+> **⚠️ `.env.example` contains samples, not real details** (an all-zero phone and card). Replace
+> them before real customers use the bot. It logs a warning at start while they are in place.
 
 **3D model link.** MES already has a public 3D page for an order, `<MES address>/3d/<token>`,
 that needs no login. Staff open that link in MES ("Havolani ochish") once a model is
@@ -61,7 +86,7 @@ uploaded. The bot does not copy the viewer: it passes the link on, in the chat (
 it can be forwarded) and on the app's 3D page. Whoever the customer sends it to can open it
 too. For this the bot must know where MES is reachable from the internet: `MES_PUBLIC_URL`.
 
-All customer-facing text is Uzbek. Commands: `/start`, `/buyurtmalar`, `/ilova`, `/yordam`, `/chiqish`.
+All customer-facing text is Uzbek. Commands: `/start`, `/buyurtmalar`, `/ilova`, `/tolov`, `/aloqa`, `/yordam`, `/chiqish`.
 
 ## Run it locally
 
@@ -145,7 +170,7 @@ docker compose -f docker-compose.yml -f docker-compose.named-tunnel.yml up -d
   the bot never opens one.
 
 The bot stores who is linked (`tg_user`: Telegram id, phone, name, time) and, for notifications,
-the status, paid amount and 3D link it last announced per order (`order_seen`). Everything
+the status, paid amount, 3D link, deadline and price it last announced per order (`order_seen`). Everything
 shown to a customer is read from MES at that moment.
 
 ## Layout
@@ -159,7 +184,8 @@ shown to a customer is read from MES at that moment.
 | `bot/mes.py` | Client for the MES bot API |
 | `bot/web.py`, `bot/tma.py` | Mini App server and launch-data check |
 | `bot/public_url.py` | Finds the tunnel address and keeps Telegram pointed at it |
-| `bot/notifier.py` | Payment, stage-change and 3D-link messages (compares MES with what was last announced) |
+| `bot/contact.py` | How to reach the workshop and pay, read from the settings |
+| `bot/notifier.py` | The messages sent unprompted (compares MES with what was last announced) |
 | `bot/storage.py` | SQLite: Telegram id ↔ phone, and what each customer was last told |
 | `webapp/` | The Mini App page (plain HTML/CSS/JS, no build step) |
 | `mes-integration/` | The MES-side endpoint this bot needs, ready to port into MES |
@@ -181,22 +207,28 @@ The compose file is written to sit beside MES on the same host:
 
 The bot messages a customer by itself when:
 
+- **an order is confirmed by the manager** – "Buyurtmangiz qabul qilindi" with its price and
+  deadline. A draft is still being filled in, so nothing is said about it before that;
 - **a payment is received** – "To'lovingiz qabul qilindi" with the amount, the total paid so far
-  and what is left (or "to'liq to'landi");
-- **an order moves to another stage** – "buyurtmangiz holati o'zgardi: …";
+  and what is left (or "To'liq to'langan");
+- **an order moves to another stage** – "buyurtmangiz holati o'zgardi: …". For "Tayyor" it also
+  says how to get the furniture and what is still owed, for "Topshirildi" what is still owed, and
+  for "Bekor qilingan" how much the customer had paid; all three give the phone number;
+- **the deadline or the price changes** – the old value and the new one;
 - **a payment is corrected** – a refund, or a mistaken receipt was reversed in MES;
 - **the 3D model link is opened** – "buyurtmangizning 3D modeli tayyor" with the link. It is sent
   again if staff replace the link, because the old address stops working. Closing the link
   sends nothing, and a cancelled order's link is not sent.
 
 MES is still only read. Every `NOTIFY_INTERVAL` seconds (default 30) the bot asks MES for each
-linked customer's orders and compares the paid amount, status and 3D link with what it last
-told that customer (`bot/notifier.py`, table `order_seen`). Consequences worth knowing:
+linked customer's orders and compares the paid amount, status, 3D link, deadline and price with
+what it last told that customer (`bot/notifier.py`, table `order_seen`). Consequences worth knowing:
 
 - A message arrives up to one interval after the cashier saves the payment.
 - Several payments on one order inside one interval arrive as a single message with their sum.
 - The first look at a newly linked customer is recorded silently, so linking sends no old news.
-  The same holds for links that were already open when the bot was upgraded to track them.
+  The same holds after an upgrade that starts tracking something new: the value found then is
+  recorded, and only later changes are announced.
 - If Telegram cannot be reached the change is retried on the next round; a customer who blocked
   the bot is skipped.
 - If MES fails for one customer only, that customer is skipped until the next round and the others

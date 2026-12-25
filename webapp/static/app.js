@@ -1,11 +1,16 @@
 /*
   Mini App: the customer's orders.
 
-    list ──► order ──► one page per subject: payments, stages, products, cutting map, 3D model
+    list ──► order ──► "Batafsil": payments, stages, products, 3D model, cutting map
+      │        └─────► how to pay
+      ├──► finished orders
+      └──► contact
 
-  The list keeps finished orders (delivered or cancelled) in a section that is closed until the
-  customer opens it. An order opens as a short overview with a menu; each subject then has a
-  page of its own, so nothing is buried at the bottom of one long scroll.
+  Made for people who have never used a Mini App, so every page follows the same rules:
+    - one thing to look at first: a big plain sentence, then at most one main button;
+    - everything that leads somewhere is the same card, with a round arrow on the right;
+    - the rest is one level deeper instead of further down;
+    - no text under 16px, nothing to tap under 48px.
 
   The page proves who it is with Telegram's launch data (tg.initData), sent with every
   request; the server checks it and decides whose orders to return. Nothing here knows
@@ -21,13 +26,16 @@
   var modern = !!(tg && tg.isVersionAtLeast && tg.isVersionAtLeast("6.1"));
   var tgBack = modern ? tg.BackButton : null;
   var app = document.getElementById("app");
+
+  var STALE = 30000; // ms after which coming back to a page asks the server again
+
   var listing = null; // last loaded list, kept so "back" is instant
-  var listScroll = 0;
   var loadedAt = 0;
-  var finishedOpen = false; // the "Tugallangan" section stays as the customer left it
-  var order = null; // the order that is open, kept while moving between its pages
-  var page = null; // which of its pages is shown; null = the order's overview
+  var orders = {}; // order id -> full order, as last loaded
   var cutmaps = {}; // order id -> cutting map, loaded once per visit
+
+  // The pages the customer went through, the current one last: { draw, scroll }.
+  var trail = [];
 
   // ───────── helpers ─────────
 
@@ -43,13 +51,21 @@
     return parent;
   }
 
-  function show() {
-    app.replaceChildren.apply(app, arguments);
+  // Replaces the page. Empty parts (null) are skipped.
+  function show(parts) {
+    app.replaceChildren.apply(app, parts.filter(Boolean));
   }
 
-  function button(cls, text, onClick) {
-    var b = el("button", cls, text);
+  function icon(name) {
+    var node = svg("svg", { class: "icon", "aria-hidden": "true" });
+    node.appendChild(svg("use", { href: "#i-" + name }));
+    return node;
+  }
+
+  function button(cls, text, onClick, iconName) {
+    var b = el("button", cls);
     b.type = "button";
+    add(b, iconName ? icon(iconName) : null, el("span", null, text));
     b.addEventListener("click", onClick);
     return b;
   }
@@ -82,52 +98,153 @@
     });
   }
 
+  function copyText(text, done, failed) {
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, byHand);
+    else byHand();
+
+    function byHand() {
+      var field = el("textarea", "offscreen", text);
+      field.readOnly = true;
+      document.body.appendChild(field);
+      field.select();
+      var ok = false;
+      try {
+        ok = document.execCommand("copy");
+      } catch (e) {
+        /* reported below */
+      }
+      field.remove();
+      (ok ? done : failed)();
+    }
+  }
+
+  function copyButton(text, what) {
+    var b = button(
+      "second",
+      text,
+      function () {
+        function say(t) {
+          b.lastChild.textContent = t;
+          setTimeout(function () {
+            b.lastChild.textContent = text;
+          }, 2500);
+        }
+        copyText(
+          what,
+          function () {
+            say("Nusxa olindi ✓");
+          },
+          function () {
+            say("Nusxa olib bo'lmadi");
+          }
+        );
+      },
+      "copy"
+    );
+    return b;
+  }
+
+  function openExternal(url) {
+    if (modern && tg.openLink) tg.openLink(url);
+    else window.open(url, "_blank", "noopener");
+  }
+
+  function openInTelegram(url) {
+    if (modern && tg.openTelegramLink) tg.openTelegramLink(url);
+    else window.open(url, "_blank", "noopener");
+  }
+
+  // ───────── moving between pages ─────────
+
+  function redraw(scroll) {
+    if (tgBack) trail.length > 1 ? tgBack.show() : tgBack.hide();
+    trail[trail.length - 1].draw();
+    window.scrollTo(0, scroll);
+  }
+
+  function open(draw) {
+    if (trail.length) trail[trail.length - 1].scroll = window.scrollY;
+    trail.push({ draw: draw, scroll: 0 });
+    redraw(0);
+    // Screen readers start from the new page's heading.
+    var h = app.querySelector("h1");
+    if (h) h.focus({ preventScroll: true });
+  }
+
+  function goBack() {
+    if (trail.length < 2) return;
+    trail.pop();
+    redraw(trail[trail.length - 1].scroll);
+    if (isOpen(drawList) && Date.now() - loadedAt > STALE) loadList();
+  }
+
+  // True while `draw` is what the customer is looking at (an answer may come after they left).
+  function isOpen(draw) {
+    return trail.length > 0 && trail[trail.length - 1].draw === draw;
+  }
+
   // ───────── building blocks ─────────
 
-  function badge(o) {
-    var kind = o.status === "cancelled" ? "off" : o.active ? "" : "good";
-    var mark = o.status === "cancelled" ? "✕" : o.active ? "" : "✓";
-    var b = el("span", "badge" + (kind ? " " + kind : ""));
-    return add(b, el("span", "mark", mark), el("span", null, o.status_text));
+  function heading(text) {
+    var h = el("h1", null, text);
+    h.tabIndex = -1;
+    return h;
   }
 
-  // One meter row: name, figure, bar. `kind` is "" (in progress), "good" (complete) or "off".
-  function meterRow(name, figure, percent, kind, hint) {
-    var row = el("div", "meter-row");
-    var line = add(el("div", "line"), el("span", "name", name), el("span", "figure", figure));
-    var bar = el("div", "meter" + (kind ? " " + kind : ""));
-    bar.setAttribute("role", "progressbar");
-    bar.setAttribute("aria-valuemin", "0");
-    bar.setAttribute("aria-valuemax", "100");
-    bar.setAttribute("aria-valuenow", String(percent));
-    bar.setAttribute("aria-label", name + ": " + figure);
-    if (hint) row.title = hint;
-    var fill = el("div", "fill");
-    fill.style.width = percent + "%";
-    return add(row, line, add(bar, fill));
+  function backButton() {
+    return button("back", "Orqaga", goBack, "arrow-left");
   }
 
-  function paymentRow(o) {
-    if (o.amount === null || o.status === "cancelled") return null;
-    var p = pct(o.paid, o.amount);
-    return meterRow("To'lov", num(o.paid) + " / " + som(o.amount), p, p >= 100 ? "good" : "");
+  // Top of every page but the first.
+  function pageHead(title, over) {
+    return add(el("header", "page-head"), backButton(), over ? el("div", "over", over) : null, heading(title));
   }
 
-  function deadlineText(o) {
-    if (!o.deadline) return null;
-    var t = "Muddat: " + o.deadline;
-    if (o.days_left !== null && o.days_left !== undefined) {
-      if (o.days_left < 0) t += " · " + -o.days_left + " kun o'tdi";
-      else if (o.days_left === 0) t += " · bugun";
-      else t += " · " + o.days_left + " kun qoldi";
-    }
-    return t;
+  // The one card that leads somewhere: icon, big heading, one or two short lines, round arrow.
+  // Adapted from the clickable card of NHS.UK frontend (static/licenses.txt).
+  function goCard(options) {
+    var card = el("button", "card go" + (options.tone ? " " + options.tone : ""));
+    card.type = "button";
+    var text = add(el("span", "text"), el("span", "title", options.title));
+    (options.lines || []).forEach(function (line) {
+      if (line) text.appendChild(el("span", "line", line));
+    });
+    add(card, add(el("span", "round"), icon(options.icon)), text, add(el("span", "arrow"), icon("chevron-right")));
+    card.addEventListener("click", options.open);
+    return card;
+  }
+
+  function stack(items) {
+    var box = el("div", "stack");
+    items.forEach(function (item) {
+      add(box, item);
+    });
+    return box;
+  }
+
+  function block(title) {
+    return add(el("section", "card block"), title ? el("h2", null, title) : null);
+  }
+
+  // Name on the left, figure on the right.
+  function pairs(rows) {
+    var list = el("dl", "pairs");
+    rows.forEach(function (r) {
+      add(list, add(el("div", r[2] ? "strong" : null), el("dt", null, r[0]), el("dd", null, r[1])));
+    });
+    return list;
   }
 
   function stateScreen(title, text, buttonText, onClick) {
-    var box = add(el("div", "state"), el("div", "big", title), el("p", null, text));
-    if (buttonText) box.appendChild(button("ghost", buttonText, onClick));
-    show(box);
+    var box = add(el("div", "state"), heading(title), el("p", null, text));
+    if (buttonText) box.appendChild(button("main", buttonText, onClick));
+    show([trail.length > 1 ? backButton() : null, box]);
+  }
+
+  // Our server's message, or our own when there was no answer (then `err` is the browser's
+  // error, which has no `code` and whose text is English).
+  function errorText(err) {
+    return (err && err.code && err.message) || "Internet aloqasini tekshirib, qayta urinib ko'ring.";
   }
 
   function showError(err, retry) {
@@ -138,351 +255,422 @@
     } else if (err && err.code === "auth") {
       stateScreen("Telegram orqali oching", err.message || "Ilovani Telegram bot ichidan oching.");
     } else {
-      stateScreen(
-        "Yuklab bo'lmadi",
-        (err && err.message) || "Internet aloqasini tekshirib, qayta urinib ko'ring.",
-        "Qayta urinish",
-        retry
-      );
+      stateScreen("Yuklab bo'lmadi", errorText(err), "Qayta urinish", retry);
     }
   }
 
   function showLoading() {
-    show(el("div", "skeleton short"), el("div", "skeleton"), el("div", "skeleton"), el("div", "skeleton"));
+    show([el("div", "skeleton short"), el("div", "skeleton"), el("div", "skeleton")]);
   }
 
-  function section(title) {
-    var s = el("div", "card section");
-    if (title) s.appendChild(el("h2", null, title));
-    return s;
+  // ───────── what an order looks like ─────────
+
+  var LOOK = {
+    draft: { icon: "clipboard-check" },
+    technical_review: { icon: "pencil-ruler" },
+    production: { icon: "hammer" },
+    completed: { icon: "package-check", tone: "good" },
+    delivered: { icon: "house", tone: "good" },
+    cancelled: { icon: "x", tone: "off" },
+  };
+
+  function look(o) {
+    // Delivered but not paid off: gold, so it does not read as "all done".
+    if (o.status === "delivered" && o.owed > 0) return { icon: "house", tone: "due" };
+    return LOOK[o.status] || { icon: "info" };
   }
 
-  function table(rows, plain) {
-    var t = el("table", "rows" + (plain ? " plain" : ""));
-    var body = el("tbody");
-    rows.forEach(function (r) {
-      add(body, add(el("tr"), el("td", null, r[0]), el("td", null, r[1])));
+  // The single most useful fact about an order, for its card.
+  function cardLine(o) {
+    if (o.status === "completed") return "Olib ketish uchun bog'laning";
+    if (o.status === "delivered" && o.owed > 0) return "To'lash qoldi: " + som(o.owed);
+    if (o.active && o.deadline_words) return "Muddat: " + o.deadline_words;
+    return null;
+  }
+
+  function orderCard(o) {
+    return goCard({
+      icon: look(o).icon,
+      tone: look(o).tone,
+      title: o.status_text,
+      lines: [o.number, cardLine(o)],
+      open: function () {
+        openOrder(o.id);
+      },
     });
-    return add(t, body);
   }
 
   // ───────── list ─────────
 
-  function tile(label, value, unit, note) {
-    var t = el("div", "card tile");
-    var v = el("div", "value", value);
-    if (unit) v.appendChild(el("span", "unit", unit));
-    return add(t, el("div", "label", label), v, note ? el("div", "note", note) : null);
-  }
-
-  function orderCard(o) {
-    var card = el("button", "card order");
-    card.type = "button";
-    card.setAttribute("aria-label", o.number + ", " + o.status_text);
-    add(card, add(el("div", "top"), el("span", "number", o.number), badge(o)));
-    var meta = o.active ? deadlineText(o) : o.created ? "Qabul qilingan: " + o.created : null;
-    if (meta) card.appendChild(el("div", "meta", meta));
-
-    var meters = el("div", "meters");
-    if (o.status === "production" && o.progress !== null) {
-      meters.appendChild(meterRow("Tayyorlik", o.progress + "%", o.progress, o.progress >= 100 ? "good" : ""));
-    }
-    add(meters, paymentRow(o));
-    if (meters.childNodes.length) card.appendChild(meters);
-
-    card.addEventListener("click", function () {
-      listScroll = window.scrollY;
-      openOrder(o.id);
-    });
-    return card;
-  }
-
-  function cards(orders) {
-    var box = el("div", "orders");
-    orders.forEach(function (o) {
-      box.appendChild(orderCard(o));
-    });
-    return box;
-  }
-
-  function renderList() {
-    order = null;
-    page = null;
-    if (tgBack) tgBack.hide();
-    var data = listing;
-
-    var refresh = button("ghost", "Yangilash", function () {
-      loadList(true);
-    });
-    var title = add(el("div"), el("div", "hello", "Assalomu alaykum"), el("h1", null, data.full_name || "Buyurtmalarim"));
-    var header = add(el("div", "header"), title, refresh);
-
-    if (!data.orders.length) {
-      show(
-        header,
-        add(
-          el("div", "state"),
-          el("div", "big", "Buyurtmalar yo'q"),
-          el("p", null, "Sizning raqamingizga rasmiylashtirilgan buyurtma hozircha yo'q.")
-        )
-      );
+  function drawList() {
+    if (!listing) {
+      showLoading();
       return;
     }
-
-    var current = data.orders.filter(function (o) {
+    var current = listing.orders.filter(function (o) {
       return !o.finished;
     });
-    var finished = data.orders.filter(function (o) {
-      return o.finished;
-    });
+    var finished = listing.orders.length - current.length;
+    var left = listing.totals.left;
 
-    var totals = data.totals;
-    var tiles = add(
-      el("div", "tiles"),
-      tile("Faol buyurtmalar", String(current.length), null, "jami " + totals.count + " ta"),
-      totals.left > 0
-        ? tile("Umumiy qoldiq", num(totals.left), "so'm", "to'lanishi kerak")
-        : tile("Umumiy qoldiq", "0", "so'm", "hammasi to'langan ✓")
-    );
-
-    var parts = [header, tiles, el("div", "list-title", "Faol buyurtmalar")];
-    parts.push(current.length ? cards(current) : el("p", "empty", "Hozir faol buyurtmangiz yo'q."));
-
-    if (finished.length) {
-      // Closed until asked for: finished orders are history, not something to act on.
-      var toggle = el("button", "fold");
-      toggle.type = "button";
-      toggle.setAttribute("aria-expanded", String(finishedOpen));
-      add(
-        toggle,
-        el("span", null, "Tugallangan buyurtmalar"),
-        el("span", "count", String(finished.length)),
-        el("span", "chev", finishedOpen ? "▾" : "▸")
-      );
-      toggle.addEventListener("click", function () {
-        finishedOpen = !finishedOpen;
-        listScroll = window.scrollY;
-        renderList();
-      });
-      parts.push(toggle);
-      if (finishedOpen) parts.push(cards(finished));
+    var head = add(el("header", "list-head"), heading("Buyurtmalaringiz"));
+    if (left > 0) {
+      add(head, add(el("p", "owed", "To'lashingiz kerak: "), el("b", null, som(left))));
     }
-    show.apply(null, parts);
-    window.scrollTo(0, listScroll);
+
+    var cards = current.map(orderCard);
+    if (!cards.length) {
+      var none = finished ? "Hozir tayyorlanayotgan buyurtmangiz yo'q." : "Sizning raqamingizga rasmiylashtirilgan buyurtma hozircha yo'q.";
+      cards.push(add(block(null), el("p", null, none)));
+    }
+
+    // Quieter cards under the orders: past orders, and a person to talk to.
+    var more = [];
+    if (finished) {
+      more.push(
+        goCard({ icon: "archive", tone: "quiet", title: "Tugallangan", lines: [finished + " ta buyurtma"], open: openFinished })
+      );
+    }
+    if (hasContact()) {
+      more.push(goCard({ icon: "phone", tone: "quiet", title: "Bog'lanish", lines: ["Savolingiz bo'lsa"], open: openContact }));
+    }
+    show([head, stack(cards), more.length ? stack(more) : null]);
   }
 
-  function loadList(force) {
-    if (listing && !force) {
-      renderList();
-      return;
-    }
-    if (!listing) showLoading();
+  function loadList() {
     api("api/orders")
       .then(function (data) {
         listing = data;
         loadedAt = Date.now();
-        renderList();
+        if (isOpen(drawList)) redraw(window.scrollY);
       })
       .catch(function (err) {
-        showError(err, function () {
-          loadList(true);
-        });
+        // With a list already on the screen, a failed refresh is not worth an error page.
+        if (isOpen(drawList) && (!listing || err.code === "not_linked" || err.code === "auth")) {
+          showError(err, function () {
+            showLoading();
+            loadList();
+          });
+        }
       });
   }
 
-  // ───────── order: overview with a menu ─────────
-
-  function backButton(text, onClick) {
-    return button("back", text, onClick);
-  }
-
-  // What is still owed leads; `full` adds the breakdown (on the payments page).
-  function moneyCard(o, full) {
-    if (o.amount === null) return null;
-    var hero = el("div", "card section hero");
-    if (o.status === "cancelled") {
-      add(hero, el("div", "label", "To'langan"), add(el("div", "value", num(o.paid)), el("span", "unit", "so'm")));
-    } else if (o.left > 0) {
-      add(hero, el("div", "label", "To'lanishi kerak"), add(el("div", "value", num(o.left)), el("span", "unit", "so'm")));
-    } else {
-      add(hero, el("div", "label", "To'lov holati"), el("div", "ok", "✓ To'liq to'langan"));
-    }
-    add(hero, add(el("div", "meters"), paymentRow(o)));
-    if (full) {
-      var money = [
-        ["Buyurtma summasi", som(o.amount)],
-        ["To'langan", som(o.paid)],
-      ];
-      if (o.deposit > 0) money.push(["shundan ish boshlanguncha (zaklad)", som(o.deposit)]);
-      hero.appendChild(table(money));
-    }
-    return hero;
-  }
-
-  function menuRow(title, note, target) {
-    var row = el("button", "menu-row");
-    row.type = "button";
-    add(row, add(el("span", "text"), el("span", "title", title), el("span", "note", note)), el("span", "chev", "›"));
-    row.addEventListener("click", function () {
-      openPage(target);
+  function openFinished() {
+    open(function () {
+      var done = listing.orders.filter(function (o) {
+        return o.finished;
+      });
+      show([pageHead("Tugallangan"), stack(done.map(orderCard))]);
     });
-    return row;
+  }
+
+  // ───────── order ─────────
+
+  function openOrder(id) {
+    function draw() {
+      if (orders[id]) drawOrder(orders[id]);
+      else showLoading();
+    }
+    function load() {
+      api("api/orders/" + id)
+        .then(function (data) {
+          orders[id] = data;
+          if (isOpen(draw)) redraw(window.scrollY);
+        })
+        .catch(function (err) {
+          if (isOpen(draw) && !orders[id]) {
+            showError(err, function () {
+              showLoading();
+              load();
+            });
+          }
+        });
+    }
+    draw.reload = load;
+    open(draw);
+    load();
+  }
+
+  function deadlineSentence(o) {
+    if (!o.active || !o.deadline_words) return null;
+    if (o.days_left < 0) return "Muddat " + o.deadline_words + " edi. Aniq sanani bilish uchun biz bilan bog'laning.";
+    if (o.days_left === 0) return "Bugun tayyor bo'lishi kerak";
+    return "Muddat: " + o.deadline_words;
+  }
+
+  // "Where is my furniture?"
+  function statusCard(o) {
+    var card = add(el("section", "card status " + (look(o).tone || "")), add(el("span", "round"), icon(look(o).icon)));
+    add(card, heading(o.status_text), el("p", null, o.hint));
+
+    var at = -1;
+    o.steps.forEach(function (s, i) {
+      if (s.state !== "todo") at = i;
+    });
+    if (at >= 0) {
+      var bar = el("div", "path");
+      bar.setAttribute("role", "img");
+      bar.setAttribute("aria-label", o.steps.length + " bosqichdan " + (at + 1) + "-bosqich");
+      o.steps.forEach(function (s, i) {
+        bar.appendChild(el("span", i <= at ? "on" : null));
+      });
+      card.appendChild(bar);
+    }
+    var when = deadlineSentence(o);
+    return add(card, when ? add(el("p", "when"), o.days_left < 0 ? null : icon("calendar"), el("span", null, when)) : null);
+  }
+
+  // "What do I owe?" - one sum, and the one main button of the page.
+  function moneyCard(o) {
+    var card = el("section", "card money");
+    function sum(label, value, note) {
+      add(card, el("div", "label", label), el("div", "value", som(value)), note ? el("p", null, note) : null);
+    }
+    if (o.status === "cancelled") {
+      if (!o.paid) return null;
+      sum("Siz to'lagan summa", o.paid);
+    } else if (o.amount === null) {
+      add(card, el("div", "label", "Narxi hali belgilanmagan"));
+    } else if (!o.confirmed) {
+      sum("Narxi", o.amount, "Hali tasdiqlanmagan" + (o.paid ? ". To'langan: " + som(o.paid) : ""));
+    } else if (o.owed > 0) {
+      sum("To'lashingiz kerak", o.owed);
+      if (listing.contact.can_pay) card.appendChild(button("main", "Qanday to'lash mumkin", openPay, "wallet"));
+    } else {
+      card.classList.add("paid");
+      add(card, add(el("div", "all-paid"), icon("check"), el("span", null, "To'liq to'langan")));
+    }
+    return card;
+  }
+
+  function drawOrder(o) {
+    show([
+      add(el("header", "page-head"), backButton(), el("div", "over", "Buyurtma " + o.number)),
+      statusCard(o),
+      moneyCard(o),
+      stack([
+        goCard({
+          icon: "file-text",
+          tone: "quiet",
+          title: "Batafsil",
+          lines: ["Barcha ma'lumotlar"],
+          open: function () {
+            openDetails(o);
+          },
+        }),
+        hasContact() ? goCard({ icon: "phone", tone: "quiet", title: "Bog'lanish", lines: ["Savolingiz bo'lsa"], open: openContact }) : null,
+      ]),
+    ]);
+  }
+
+  // ───────── everything else about an order ─────────
+
+  function openDetails(o) {
+    function card(iconName, title, line, page) {
+      return goCard({
+        icon: iconName,
+        tone: "quiet",
+        title: title,
+        lines: [line],
+        open: function () {
+          page(o);
+        },
+      });
+    }
+    open(function () {
+      var n = paymentCount(o);
+      show([
+        pageHead("Batafsil", "Buyurtma " + o.number),
+        o.note ? add(block("Izoh"), el("p", "note", o.note)) : null,
+        stack([
+          card("wallet", "To'lovlar", n ? n + " ta to'lov" : "Hali to'lov yo'q", openPayments),
+          card("list-checks", "Bosqichlar", "Ish qayergacha keldi", openStages),
+          o.products.length ? card("armchair", "Mahsulotlar", o.products.length + " xil", openProducts) : null,
+          o.link3d ? card("box", "3D model", "Mebelni har tomondan ko'rish", openModel) : null,
+          o.has_cutmap ? card("grid-2x2", "Kesish xaritasi", "Ustalar uchun chizma", openCutmap) : null,
+        ]),
+      ]);
+    });
   }
 
   function paymentCount(o) {
     return o.payments.length + (o.advance > 0 ? 1 : 0);
   }
 
-  function renderOrder() {
-    var o = order;
-    page = null;
-    if (tgBack) tgBack.show();
-    var parts = [
-      backButton("←  Buyurtmalar", function () {
-        loadList(false);
-      }),
-    ];
-
-    var meta = [];
-    if (o.created) meta.push("Qabul qilingan: " + o.created);
-    if (o.status === "cancelled" && o.cancelled) meta.push("Bekor qilingan: " + o.cancelled);
-    else if (o.delivered) meta.push("Topshirilgan: " + o.delivered);
-    else if (deadlineText(o)) meta.push(deadlineText(o));
-    parts.push(add(el("div", "detail-head"), el("h1", null, o.number), badge(o), el("div", "meta", meta.join(" · "))));
-
-    if (o.note) parts.push(add(section("Izoh"), el("p", "note-text", o.note)));
-    parts.push(moneyCard(o, false));
-
-    var menu = el("div", "card section menu");
-    var n = paymentCount(o);
-    menu.appendChild(menuRow("To'lovlar", n ? n + " ta to'lov · " + som(o.paid) : "Hali to'lov qilinmagan", "payments"));
-    var stage = o.status_text + (o.status === "production" && o.progress !== null ? " · " + o.progress + "%" : "");
-    menu.appendChild(menuRow("Bosqichlar", stage, "stages"));
-    if (o.products.length) menu.appendChild(menuRow("Mahsulotlar", o.products.length + " ta mahsulot", "products"));
-    if (o.has_cutmap) menu.appendChild(menuRow("Kesish xaritasi", "Kroy: detallar listlarda qanday joylashgani", "cutmap"));
-    if (o.link3d) menu.appendChild(menuRow("3D model", "Havola orqali ko'rish va ulashish", "model"));
-    parts.push(menu);
-
-    show.apply(
-      null,
-      parts.filter(function (p) {
-        return p;
-      })
-    );
-    window.scrollTo(0, 0);
-  }
-
-  function openOrder(id) {
-    showLoading();
-    if (tgBack) tgBack.show();
-    api("api/orders/" + id)
-      .then(function (data) {
-        order = data;
-        renderOrder();
-      })
-      .catch(function (err) {
-        showError(err, function () {
-          openOrder(id);
-        });
-      });
-  }
-
-  // ───────── order pages ─────────
-
-  var PAGES = {
-    payments: ["To'lovlar", pagePayments],
-    stages: ["Bosqichlar", pageStages],
-    products: ["Mahsulotlar", pageProducts],
-    cutmap: ["Kesish xaritasi", pageCutmap],
-    model: ["3D model", pageModel],
-  };
-
-  function openPage(name) {
-    page = name;
-    var head = add(
-      el("div", "page-head"),
-      backButton("←  " + order.number, renderOrder),
-      el("h1", null, PAGES[name][0])
-    );
-    var body = el("div", "page-body");
-    show(head, body);
-    window.scrollTo(0, 0);
-    PAGES[name][1](order, body);
-  }
-
   // Every receipt, oldest first, with what was still owed right after it.
   function payItem(label, method, amount, left) {
     var refund = amount < 0;
-    var when = add(el("span", "when"), el("span", null, label));
-    if (refund) when.appendChild(el("span", "chip off", "Qaytarildi"));
-    else if (method) when.appendChild(el("span", "chip", method));
-    var item = add(
-      el("li", "pay"),
-      add(el("div", "line"), when, el("span", "sum", (refund ? "−" : "+") + som(Math.abs(amount))))
-    );
+    var item = el("li");
+    add(item, el("div", "sum" + (refund ? " off" : ""), (refund ? "−" : "") + som(Math.abs(amount))));
+    add(item, el("div", null, label + (refund ? " · qaytarildi" : method ? " · " + method : "")));
     if (left !== null && left !== undefined) {
-      item.appendChild(el("div", "after", left > 0 ? "Shundan keyin qoldi: " + som(left) : "To'liq to'landi ✓"));
+      add(item, el("div", "after", left > 0 ? "Shundan keyin qoldi: " + som(left) : "Shu bilan to'liq to'landi ✓"));
     }
     return item;
   }
 
-  function pagePayments(o, body) {
-    add(body, moneyCard(o, true));
-    var history = section("To'lovlar tarixi");
-    var n = paymentCount(o);
-    if (!n) {
-      history.appendChild(el("p", "empty", "Hali to'lov qilinmagan."));
-    } else {
-      var list = el("ol", "pays");
-      if (o.advance > 0) list.appendChild(payItem("Boshlang'ich to'lov", null, o.advance, o.advance_left));
-      o.payments.forEach(function (p) {
-        list.appendChild(payItem(p.date, p.method, p.amount, p.left));
-      });
-      history.appendChild(list);
-    }
-    body.appendChild(history);
-  }
-
-  function pageStages(o, body) {
-    if (o.status === "cancelled") {
-      var off = section("Buyurtma bekor qilingan");
+  function openPayments(o) {
+    open(function () {
+      var total = block(null);
       var rows = [];
-      if (o.created) rows.push(["Qabul qilingan", o.created]);
-      if (o.started) rows.push(["Ish boshlangan", o.started]);
-      if (o.cancelled) rows.push(["Bekor qilingan", o.cancelled]);
-      body.appendChild(add(off, table(rows)));
-    } else {
-      var path = section("Buyurtma yo'li");
-      var steps = el("ol", "steps");
-      o.steps.forEach(function (s) {
-        var li = el("li", s.state);
-        var label = el("span", "what", s.text);
-        if (s.state === "current") label.appendChild(el("span", "here", "  — hozir shu yerda"));
-        add(li, el("span", "dot", s.state === "done" ? "✓" : ""), label, s.date ? el("span", "date", s.date) : null);
-        steps.appendChild(li);
-      });
-      body.appendChild(add(path, steps));
-    }
+      if (o.amount !== null) rows.push(["Narxi", som(o.amount)]);
+      rows.push(["To'langan", som(o.paid)]);
+      if (o.deposit > 0 && o.deposit < o.paid) rows.push(["Shundan zaklad", som(o.deposit)]);
+      if (o.owed > 0) rows.push(["Qoldi", som(o.owed), true]);
+      total.appendChild(pairs(rows));
 
-    var prod = section("Ishlab chiqarish bosqichlari");
-    if (o.stages.length) {
-      var meters = el("div", "meters");
-      o.stages.forEach(function (s) {
-        var p = pct(s.done, s.total);
-        meters.appendChild(meterRow(s.name, p + "%", p, p >= 100 ? "good" : "", s.done + " / " + s.total + " ta"));
-      });
-      prod.appendChild(meters);
-    } else {
-      prod.appendChild(el("p", "empty", "Ishlab chiqarish boshlangach, har bir bosqich shu yerda ko'rinadi."));
-    }
-    body.appendChild(prod);
+      var history = null;
+      if (paymentCount(o)) {
+        var list = el("ol", "pays");
+        if (o.advance > 0) list.appendChild(payItem("Boshlang'ich to'lov", null, o.advance, o.advance_left));
+        o.payments.forEach(function (p) {
+          list.appendChild(payItem(p.date, p.method, p.amount, p.left));
+        });
+        history = add(block("Qachon, qancha to'langan"), list);
+      }
+      show([pageHead("To'lovlar", "Buyurtma " + o.number), total, history]);
+    });
   }
 
-  function pageProducts(o, body) {
-    var rows = o.products.map(function (p) {
-      return [p.name, p.count > 1 ? p.count + " ta" : ""];
+  // One line of a checklist: done ✓, happening now, or still ahead.
+  function step(state, text, note) {
+    var li = el("li", state);
+    var mark = add(el("span", "mark"), state === "done" ? icon("check") : null);
+    return add(li, mark, add(el("div"), el("div", "what", text), note ? el("div", "note", note) : null));
+  }
+
+  function openStages(o) {
+    open(function () {
+      var card = block(null);
+      if (o.status === "cancelled") {
+        var rows = [];
+        if (o.created) rows.push(["Qabul qilingan", o.created]);
+        if (o.started) rows.push(["Ish boshlangan", o.started]);
+        if (o.cancelled) rows.push(["Bekor qilingan", o.cancelled]);
+        card.appendChild(pairs(rows));
+      } else {
+        var list = el("ol", "steps");
+        o.steps.forEach(function (s) {
+          var li = step(s.state, s.text, s.state === "current" ? "Hozir shu yerda" : s.date);
+          // The workshop's own steps, inside the one they belong to and only while they matter.
+          if (s.state === "current" && o.status === "production" && o.stages.length) {
+            var inner = el("ol", "steps inner");
+            o.stages.forEach(function (w) {
+              var p = pct(w.done, w.total);
+              inner.appendChild(step(p >= 100 ? "done" : p > 0 ? "current" : "todo", w.name, p > 0 && p < 100 ? p + "% tayyor" : null));
+            });
+            li.lastChild.appendChild(inner);
+          }
+          list.appendChild(li);
+        });
+        card.appendChild(list);
+      }
+      show([pageHead("Bosqichlar", "Buyurtma " + o.number), card]);
     });
-    body.appendChild(add(section(null), table(rows, true)));
+  }
+
+  function openProducts(o) {
+    open(function () {
+      var list = el("ul", "plain");
+      o.products.forEach(function (p) {
+        add(list, add(el("li"), el("span", null, p.name), p.count > 1 ? el("b", null, p.count + "\u00a0ta") : null));
+      });
+      show([pageHead("Mahsulotlar", "Buyurtma " + o.number), add(block(null), list)]);
+    });
+  }
+
+  // A link to MES's public page, made to be passed on.
+  function openModel(o) {
+    open(function () {
+      var share = "https://t.me/share/url?url=" + encodeURIComponent(o.link3d) + "&text=" + encodeURIComponent(o.number + " buyurtmasining 3D modeli");
+      var card = add(
+        block(null),
+        el("p", null, "Mebelingizni barmog'ingiz bilan aylantirib, har tomondan ko'ring."),
+        button(
+          "main",
+          "3D modelni ochish",
+          function () {
+            openExternal(o.link3d);
+          },
+          "box"
+        ),
+        button(
+          "second",
+          "Yaqinlarga yuborish",
+          function () {
+            openInTelegram(share);
+          },
+          "share-2"
+        ),
+        copyButton("Havoladan nusxa olish", o.link3d),
+        el("p", "hint", "Havola ochiq: kimga yuborsangiz, u ham ko'ra oladi.")
+      );
+      show([pageHead("3D model", "Buyurtma " + o.number), card]);
+    });
+  }
+
+  // ───────── the workshop: how to pay, how to reach it ─────────
+
+  function hasContact() {
+    var c = listing.contact;
+    return !!(c.phone || c.telegram || c.address);
+  }
+
+  function place() {
+    var c = listing.contact;
+    var lines = el("div", "place");
+    if (c.address) add(lines, add(el("p"), icon("map-pin"), el("span", null, c.address)));
+    if (c.hours) add(lines, add(el("p"), icon("clock"), el("span", null, c.hours)));
+    return lines.childNodes.length ? lines : null;
+  }
+
+  function openPay() {
+    var c = listing.contact;
+    open(function () {
+      var card = null;
+      if (c.card) {
+        card = add(
+          block("Karta orqali"),
+          el("div", "big-number", c.card),
+          c.card_holder ? el("p", null, c.card_holder) : null,
+          copyButton("Karta raqamidan nusxa olish", c.card.replace(/\D/g, ""))
+        );
+      }
+      show([
+        pageHead("Qanday to'lash mumkin"),
+        card,
+        c.address ? add(block("Sexga kelib"), place()) : null,
+        el("p", "after-page", "To'lovingiz qabul qilingach, bot sizga xabar yuboradi."),
+      ]);
+    });
+  }
+
+  function openContact() {
+    var c = listing.contact;
+    open(function () {
+      var card = block(null);
+      if (c.phone) {
+        // A real link, not a script: Telegram and the phone decide how to dial it. The number is
+        // also written out and can be copied, for Telegram versions that ignore such links.
+        var call = add(el("a", "main"), icon("phone"), el("span", null, "Qo'ng'iroq qilish"));
+        call.href = "tel:" + c.phone;
+        add(card, el("div", "big-number", c.phone_text), call, copyButton("Raqamdan nusxa olish", c.phone));
+      }
+      if (c.telegram) {
+        card.appendChild(
+          button(
+            c.phone ? "second" : "main",
+            "Telegramda yozish",
+            function () {
+              openInTelegram("https://t.me/" + encodeURIComponent(c.telegram));
+            },
+            "send"
+          )
+        );
+      }
+      var where = place();
+      show([pageHead("Bog'lanish"), card.childNodes.length ? card : null, where ? add(block(null), where) : null]);
+    });
   }
 
   // ───────── cutting map (kroy) ─────────
@@ -539,32 +727,32 @@
     return root;
   }
 
-  function pageCutmap(o, body) {
-    var known = cutmaps[o.id];
-    if (known) {
-      renderCutmap(known, body);
+  function openCutmap(o) {
+    open(function draw() {
+      var body = el("div");
+      show([pageHead("Kesish xaritasi", "Buyurtma " + o.number), body]);
+      loadCutmap(o, body, draw);
+    });
+  }
+
+  function loadCutmap(o, body, draw) {
+    if (cutmaps[o.id]) {
+      renderCutmap(cutmaps[o.id], body);
       return;
     }
-    add(body, el("div", "skeleton"), el("div", "skeleton"));
+    add(body, el("div", "skeleton"));
     api("api/orders/" + o.id + "/cutmap")
       .then(function (data) {
         cutmaps[o.id] = data;
-        // The customer may have left this page while it loaded.
-        if (order && order.id === o.id && page === "cutmap") renderCutmap(data, body);
+        if (isOpen(draw)) renderCutmap(data, body);
       })
       .catch(function (err) {
-        if (!(order && order.id === o.id && page === "cutmap")) return;
-        body.replaceChildren(
-          add(
-            el("div", "state"),
-            el("div", "big", "Yuklab bo'lmadi"),
-            el("p", null, (err && err.message) || "Internet aloqasini tekshirib, qayta urinib ko'ring."),
-            button("ghost", "Qayta urinish", function () {
-              body.replaceChildren();
-              pageCutmap(o, body);
-            })
-          )
-        );
+        if (!isOpen(draw)) return;
+        var again = button("main", "Qayta urinish", function () {
+          body.replaceChildren();
+          loadCutmap(o, body, draw);
+        });
+        body.replaceChildren(add(el("div", "state"), el("h2", null, "Yuklab bo'lmadi"), el("p", null, errorText(err)), again));
       });
   }
 
@@ -572,11 +760,11 @@
     var materials = data.materials;
     if (!materials.length) {
       body.replaceChildren(
-        add(el("div", "state"), el("div", "big", "Kesish xaritasi hali yo'q"), el("p", null, "Texnolog loyihani tayyorlagach shu yerda ko'rinadi."))
+        add(el("div", "state"), el("h2", null, "Kesish xaritasi hali yo'q"), el("p", null, "Chizma tayyor bo'lgach shu yerda ko'rinadi."))
       );
       return;
     }
-    var at = { material: 0, sheet: 0, zoom: false };
+    var at = { material: 0, sheet: 0, zoom: false, list: false };
 
     function total(m) {
       return m.sheets.reduce(function (sum, s) {
@@ -588,11 +776,6 @@
       var m = materials[at.material];
       var sheet = m.sheets[at.sheet];
       var parts = [];
-
-      var all = materials.reduce(function (sum, x) {
-        return sum + total(x);
-      }, 0);
-      parts.push(el("p", "lead", materials.length + " xil material · jami " + all + " ta list"));
 
       if (materials.length > 1) {
         var chips = el("div", "picks");
@@ -608,12 +791,12 @@
         parts.push(chips);
       }
 
-      var card = section(materials.length > 1 ? null : m.name);
-      var prev = button("step", "‹", function () {
+      var card = block(materials.length > 1 ? null : m.name);
+      var prev = button("turn", "‹", function () {
         at.sheet -= 1;
         draw();
       });
-      var next = button("step", "›", function () {
+      var next = button("turn", "›", function () {
         at.sheet += 1;
         draw();
       });
@@ -628,7 +811,7 @@
       );
       card.appendChild(add(el("div", "pager"), prev, where, next));
 
-      var info = el("div", "picked", "Detal ustiga bosing — nomi va o'lchami chiqadi.");
+      var info = el("div", "picked", "Detal ustiga bosing: nomi va o'lchami chiqadi.");
       var chosen = null;
       var frame = el("div", "sheet-frame" + (at.zoom ? " zoom" : ""));
       frame.appendChild(
@@ -646,7 +829,7 @@
         card,
         frame,
         info,
-        button("ghost wide", at.zoom ? "Kichraytirish" : "Kattalashtirish", function () {
+        button("second", at.zoom ? "Kichraytirish" : "Kattalashtirish", function () {
           at.zoom = !at.zoom;
           draw();
         })
@@ -665,11 +848,23 @@
         }
         groups[key].n += 1;
       });
-      var rows = keys.map(function (key) {
-        var g = groups[key];
-        return [(g.p.num === null ? "" : "№" + g.p.num + " · ") + g.p.name, size(g.p) + (g.n > 1 ? " · " + g.n + " ta" : "")];
-      });
-      if (rows.length) parts.push(add(section("Shu listdagi detallar"), table(rows, true)));
+      if (keys.length && !at.list) {
+        parts.push(
+          button("second", "Detallar ro'yxati", function () {
+            at.list = true;
+            draw();
+          })
+        );
+      } else if (keys.length) {
+        var list = el("ul", "plain");
+        keys.forEach(function (key) {
+          var g = groups[key];
+          var name = (g.p.num === null ? "" : "№" + g.p.num + " · ") + g.p.name;
+          var line = add(el("span"), el("span", null, name), el("span", "line", size(g.p) + " mm"));
+          add(list, add(el("li"), line, g.n > 1 ? el("b", null, g.n + "\u00a0ta") : null));
+        });
+        parts.push(add(block("Shu listdagi detallar"), list));
+      }
 
       body.replaceChildren.apply(body, parts);
     }
@@ -677,69 +872,7 @@
     draw();
   }
 
-  // ───────── 3D model: a link to MES's public page, made to be passed on ─────────
-
-  function openExternal(url) {
-    if (modern && tg.openLink) tg.openLink(url);
-    else window.open(url, "_blank", "noopener");
-  }
-
-  function pageModel(o, body) {
-    var url = o.link3d;
-    var box = section(null);
-    box.appendChild(el("p", "lead", "Mebelingizning 3D modelini brauzerda har tomondan aylantirib ko'rishingiz mumkin."));
-
-    box.appendChild(
-      button("primary", "3D modelni ochish", function () {
-        openExternal(url);
-      })
-    );
-    box.appendChild(
-      button("ghost wide", "Ulashish", function () {
-        var share =
-          "https://t.me/share/url?url=" + encodeURIComponent(url) + "&text=" + encodeURIComponent(o.number + " buyurtmasining 3D modeli");
-        if (modern && tg.openTelegramLink) tg.openTelegramLink(share);
-        else window.open(share, "_blank", "noopener");
-      })
-    );
-
-    var field = el("input", "link");
-    field.type = "text";
-    field.readOnly = true;
-    field.value = url;
-    field.setAttribute("aria-label", "3D model havolasi");
-    var copy = button("ghost wide", "Havoladan nusxa olish", function () {
-      function done() {
-        copy.textContent = "Nusxa olindi ✓";
-        setTimeout(function () {
-          copy.textContent = "Havoladan nusxa olish";
-        }, 2000);
-      }
-      function byHand() {
-        field.focus();
-        field.select();
-        try {
-          if (document.execCommand("copy")) done();
-        } catch (e) {
-          /* the address stays selected: the customer can copy it by hand */
-        }
-      }
-      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(done, byHand);
-      else byHand();
-    });
-    add(box, copy, field);
-    box.appendChild(
-      el("p", "hint", "Havola ochiq: kimga yuborsangiz, u ham kirish so'ralmasdan ko'ra oladi. Oila a'zolaringizga yoki ustaga yuborishingiz mumkin.")
-    );
-    body.appendChild(box);
-  }
-
   // ───────── start ─────────
-
-  function goBack() {
-    if (order && page) renderOrder();
-    else loadList(false);
-  }
 
   function applyTheme() {
     if (tg && tg.colorScheme) document.documentElement.setAttribute("data-theme", tg.colorScheme);
@@ -753,10 +886,14 @@
     if (tgBack) tgBack.onClick(goBack);
   }
 
-  // Coming back to the app after a while: show fresh numbers.
+  // Nobody has to find a "refresh" button: coming back to the app shows fresh figures.
   document.addEventListener("visibilitychange", function () {
-    if (!document.hidden && !order && listing && Date.now() - loadedAt > 60000) loadList(true);
+    if (document.hidden || Date.now() - loadedAt < STALE) return;
+    loadList();
+    var here = trail[trail.length - 1].draw;
+    if (here.reload) here.reload();
   });
 
-  loadList(true);
+  open(drawList);
+  loadList();
 })();
