@@ -5,6 +5,7 @@ MES speaks in its internal terms (status codes, decimal strings, UTC timestamps)
 become customer wording, whole so'm and Tashkent dates.
 """
 
+import re
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
@@ -73,15 +74,17 @@ def _som(value: str | None) -> int | None:
     return None if value is None else int(Decimal(value).to_integral_value())
 
 
+def _local_date(value: str) -> date:
+    if len(value) == 10:
+        return date.fromisoformat(value)
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(TASHKENT).date()
+
+
 def _day(value: str | None) -> str | None:
     """ISO date or UTC timestamp -> dd.mm.yyyy in Tashkent time."""
     if not value:
         return None
-    if len(value) == 10:
-        d = date.fromisoformat(value)
-    else:
-        d = datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(TASHKENT).date()
-    return d.strftime("%d.%m.%Y")
+    return _local_date(value).strftime("%d.%m.%Y")
 
 
 def _days_left(deadline: str | None) -> int | None:
@@ -99,6 +102,29 @@ def _day_words(iso: str | None) -> str | None:
     return words if abs((d - datetime.now(TASHKENT).date()).days) < 300 else f"{d.year}-yil {words}"
 
 
+def _title(products: list[dict[str, Any]] | None) -> str | None:
+    """What was ordered, in a few words: "Yotoqxona shkafi, Karavot". None while MES has no products.
+
+    Designers often number the products of an order ("01 shkaf", "02 shkaf"). The numbers mean
+    nothing to a customer, so they are dropped and equal names counted: "Shkaf (2 ta)". Only when
+    one starts with a zero, so that "3 eshikli shkaf" and "12 kishilik stol" keep theirs.
+    """
+    products = products or []
+    numbered = any(re.match(r"0\d\s", p["name"].strip()) for p in products)
+    counts: dict[str, int] = {}
+    for p in products:
+        name = p["name"].strip()
+        if numbered:
+            name = re.sub(r"^\d\d\s+", "", name)
+        if name:
+            name = name[0].upper() + name[1:]
+            counts[name] = counts.get(name, 0) + p["count"]
+    names = [f"{name} ({n} ta)" if n > 1 else name for name, n in counts.items()]
+    if len(names) > 3:
+        names = [*names[:2], f"yana {len(names) - 2} xil"]
+    return ", ".join(names) or None
+
+
 def _post(name: str) -> str:
     return POST.get(name.strip().lower().replace("\u2018", "'").replace("\u2019", "'").replace("\u02bb", "'"), name)
 
@@ -112,6 +138,7 @@ def order_brief(o: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": o["id"],
         "number": o["number"],
+        "title": _title(o.get("mahsulotlar")),
         "status": status,
         "status_text": STATUS.get(status, (o.get("status_label", status), "•"))[0],
         #: Still being made (decides whether the deadline countdown is shown)
@@ -124,6 +151,7 @@ def order_brief(o: dict[str, Any]) -> dict[str, Any]:
         #: A delivered order that is not paid off stays in view, or its debt would be hidden.
         "finished": status in FINISHED and owed == 0,
         "created": _day(o["created_at"]),
+        "created_words": _day_words(_local_date(o["created_at"]).isoformat()),
         "deadline": _day(o["deadline"]),
         "deadline_iso": o["deadline"],
         "deadline_words": _day_words(o["deadline"]),

@@ -47,24 +47,46 @@ opens in full: when it was received, every payment with its date, and the stages
 Orders that wait for the customer (ready to collect, or delivered with money still owed) are
 listed first.
 
-**The Mini App is made for people who have never used one.** Every page has one thing to look at
-first and at most one main button; everything that leads somewhere is the same card with a round
-arrow; anything else is one level deeper rather than further down. No text is under 16px (except
+**The Mini App is made for people who have never used one.** An order is always introduced by its
+number and what was ordered, and that is the biggest text there is; its status is a small label
+under it, never the title. A page has at most one main button. No text is under 16px (except
 inside the scaled cutting-map drawing) and nothing to tap is under 48px. There is no refresh
 button: coming back to the app loads fresh figures.
 
 | Page | What is on it |
 | --- | --- |
-| Buyurtmalaringiz | The total owed, then one card per order: its stage in words, its number, its deadline |
-| An order | Where it is now and what that means, what is owed, and a button "Qanday to'lash mumkin" |
+| Buyurtmalaringiz | The total owed, then one card per order: its number, what was ordered, a small label with its stage, its deadline |
+| An order | Its number and what was ordered, where it is now, what is owed with a button "Qanday to'lash mumkin", then one row for each of the five pages below, and the manager's note |
 | Qanday to'lash mumkin | The card number with a copy button, and the address for paying in person |
 | Bog'lanish | The phone number, buttons to call, copy it or write on Telegram, the address and hours |
-| Batafsil | The manager's note, and cards to the five pages below |
 | – To'lovlar | Every payment, oldest first: amount, date, how it was paid (Naqd / Karta / Bank o'tkazmasi), and what was still owed right after it. A customer can pay in as many parts as they like; each one is a row |
 | – Bosqichlar | The order's path with the date each step was reached, and while it is being made, the workshop's own steps |
 | – Mahsulotlar | The products in the order |
 | – 3D model | Buttons to open, share and copy the link to the order's 3D model. Shown only when there is a link (below) |
 | – Kesish xaritasi | The cutting map (kroy): one sheet at a time, drawn to scale; tapping a part shows its name and size. Shown only when the order has a map |
+
+**What can be tapped** has to be obvious without a "see more" label on every card:
+
+- A card that opens something is raised: border, lighter than the page, a solid ledge and a shadow.
+  It sinks when pressed, and the whole card is the button. Nielsen Norman Group describes a border,
+  a contrasting background and a slight shadow as the sign that a whole card is clickable
+  ([Cards](https://www.nngroup.com/articles/cards-component/)).
+- A card that only informs is flat. Things that cannot be clicked should not look as if they could
+  ([Beyond Blue Links](https://www.nngroup.com/articles/clickable-elements/)).
+- A filled round arrow at the end of the card, as for rows that open a page on iPhones
+  ([Apple](https://developer.apple.com/design/human-interface-guidelines/lists-and-tables)). It is
+  never the only sign: Beyond Blue Links finds arrows alone too subtle for some people.
+
+This matters more here than in most apps: people aged 65–77 were slower or less accurate at telling
+what is clickable in flat designs ([Urbano et al., 2020](https://doi.org/10.1080/0144929X.2020.1814867)).
+
+**Colours are those of MES** (`frontend/src/index.css` there), not of the customer's Telegram theme,
+and each status has the colour of its MES badge. MES has no dark mode; with a dark Telegram the page
+uses the colours of the MES sidebar. The values are copied by hand in `webapp/static/style.css`.
+
+**What was ordered** is the list of products in MES ("Yotoqxona shkafi, Karavot"). Designers' numbering
+is dropped and equal names are counted, so "01 shkaf" … "04 shkaf" becomes "Shkaf (4 ta)". Until the
+`.project` file is uploaded MES has no products, and the card says when the order was received instead.
 
 The card is adapted from the clickable card of the [NHS design system](https://service-manual.nhs.uk/design-system/components/card)
 (MIT) and the icons are [Lucide](https://lucide.dev) (ISC); both notices are in `webapp/static/licenses.txt`.

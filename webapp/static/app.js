@@ -1,14 +1,16 @@
 /*
   Mini App: the customer's orders.
 
-    list ──► order ──► "Batafsil": payments, stages, products, 3D model, cutting map
+    list ──► order ──► payments, stages, products, 3D model, cutting map
       │        └─────► how to pay
       ├──► finished orders
       └──► contact
 
   Made for people who have never used a Mini App, so every page follows the same rules:
-    - one thing to look at first: a big plain sentence, then at most one main button;
-    - everything that leads somewhere is the same card, with a round arrow on the right;
+    - an order is always introduced by its number and what was ordered, the biggest text there is;
+      its status is a detail under that, never the title;
+    - at most one main button;
+    - a card that opens something is raised and has a round arrow; a card that does not is flat;
     - the rest is one level deeper instead of further down;
     - no text under 16px, nothing to tap under 48px.
 
@@ -195,6 +197,16 @@
     return button("back", "Orqaga", goBack, "arrow-left");
   }
 
+  // What was ordered. Before the workshop has entered that, the day it was ordered.
+  function orderTitle(o) {
+    return o.title || o.created_words + "da qabul qilingan";
+  }
+
+  // Small line above the title of a page that belongs to an order.
+  function orderName(o) {
+    return o.number + (o.title ? " · " + o.title : "");
+  }
+
   // Top of every page but the first.
   function pageHead(title, over) {
     return add(el("header", "page-head"), backButton(), over ? el("div", "over", over) : null, heading(title));
@@ -211,6 +223,20 @@
     });
     add(card, add(el("span", "round"), icon(options.icon)), text, add(el("span", "arrow"), icon("chevron-right")));
     card.addEventListener("click", options.open);
+    return card;
+  }
+
+  // Several places to go from one card, one row each: icon, name, short note, arrow.
+  function rows(title, items) {
+    var card = add(el("section", "card rows"), title ? el("h2", null, title) : null);
+    items.forEach(function (item) {
+      if (!item) return;
+      var row = el("button", "row");
+      row.type = "button";
+      add(row, icon(item.icon), add(el("span", "text"), el("span", "name", item.title), el("span", "line", item.line)), add(el("span", "more"), icon("chevron-right")));
+      row.addEventListener("click", item.open);
+      add(card, row);
+    });
     return card;
   }
 
@@ -269,14 +295,12 @@
     draft: { icon: "clipboard-check" },
     technical_review: { icon: "pencil-ruler" },
     production: { icon: "hammer" },
-    completed: { icon: "package-check", tone: "good" },
-    delivered: { icon: "house", tone: "good" },
-    cancelled: { icon: "x", tone: "off" },
+    completed: { icon: "package-check" },
+    delivered: { icon: "house" },
+    cancelled: { icon: "x" },
   };
 
   function look(o) {
-    // Delivered but not paid off: gold, so it does not read as "all done".
-    if (o.status === "delivered" && o.owed > 0) return { icon: "house", tone: "due" };
     return LOOK[o.status] || { icon: "info" };
   }
 
@@ -288,16 +312,31 @@
     return null;
   }
 
+  function statusTag(o) {
+    return add(el("span", "tag"), icon(look(o).icon), el("span", null, o.status_text));
+  }
+
+  // One order in the list. Which order it is comes first. No "open" label on every card: it is
+  // raised, it sinks when pressed, and it carries the same round arrow as every other way in.
   function orderCard(o) {
-    return goCard({
-      icon: look(o).icon,
-      tone: look(o).tone,
-      title: o.status_text,
-      lines: [o.number, cardLine(o)],
-      open: function () {
-        openOrder(o.id);
-      },
+    var card = el("button", "card order");
+    card.type = "button";
+    card.dataset.status = o.status;
+    var fact = cardLine(o);
+    add(
+      card,
+      add(
+        el("span", "about"),
+        el("span", "number", o.number),
+        el("span", "title", orderTitle(o)),
+        add(el("span", "facts"), statusTag(o), fact ? el("span", o.status === "delivered" ? "fact-due" : "line", fact) : null)
+      ),
+      add(el("span", "arrow"), icon("chevron-right"))
+    );
+    card.addEventListener("click", function () {
+      openOrder(o.id);
     });
+    return card;
   }
 
   // ───────── list ─────────
@@ -400,8 +439,12 @@
 
   // "Where is my furniture?"
   function statusCard(o) {
-    var card = add(el("section", "card status " + (look(o).tone || "")), add(el("span", "round"), icon(look(o).icon)));
-    add(card, heading(o.status_text), el("p", null, o.hint));
+    var card = el("section", "card status");
+    card.dataset.status = o.status;
+    add(
+      card,
+      add(el("div", "now"), add(el("span", "round"), icon(look(o).icon)), add(el("div"), el("h2", null, o.status_text), el("p", null, o.hint)))
+    );
 
     var at = -1;
     o.steps.forEach(function (s, i) {
@@ -444,54 +487,36 @@
   }
 
   function drawOrder(o) {
+    function row(iconName, title, line, page) {
+      return {
+        icon: iconName,
+        title: title,
+        line: line,
+        open: function () {
+          page(o);
+        },
+      };
+    }
+    var n = paymentCount(o);
     show([
-      add(el("header", "page-head"), backButton(), el("div", "over", "Buyurtma " + o.number)),
+      add(el("header", "page-head order-head"), backButton(), heading(o.number), el("p", "title", orderTitle(o))),
       statusCard(o),
       moneyCard(o),
-      stack([
-        goCard({
-          icon: "file-text",
-          tone: "quiet",
-          title: "Batafsil",
-          lines: ["Barcha ma'lumotlar"],
-          open: function () {
-            openDetails(o);
-          },
-        }),
-        hasContact() ? goCard({ icon: "phone", tone: "quiet", title: "Bog'lanish", lines: ["Savolingiz bo'lsa"], open: openContact }) : null,
+      rows("Buyurtma haqida", [
+        row("wallet", "To'lovlar", n ? n + " ta to'lov" : "Hali to'lov yo'q", openPayments),
+        row("list-checks", "Bosqichlar", "Ish qayergacha keldi", openStages),
+        o.products.length ? row("armchair", "Mahsulotlar", o.products.length + " xil", openProducts) : null,
+        o.link3d ? row("box", "3D model", "Mebelni har tomondan ko'rish", openModel) : null,
+        o.has_cutmap ? row("grid-2x2", "Kesish xaritasi", "Ustalar uchun chizma", openCutmap) : null,
       ]),
+      o.note ? add(block("Izoh"), el("p", "note", o.note)) : null,
+      hasContact()
+        ? stack([goCard({ icon: "phone", tone: "quiet", title: "Bog'lanish", lines: ["Savolingiz bo'lsa"], open: openContact })])
+        : null,
     ]);
   }
 
   // ───────── everything else about an order ─────────
-
-  function openDetails(o) {
-    function card(iconName, title, line, page) {
-      return goCard({
-        icon: iconName,
-        tone: "quiet",
-        title: title,
-        lines: [line],
-        open: function () {
-          page(o);
-        },
-      });
-    }
-    open(function () {
-      var n = paymentCount(o);
-      show([
-        pageHead("Batafsil", "Buyurtma " + o.number),
-        o.note ? add(block("Izoh"), el("p", "note", o.note)) : null,
-        stack([
-          card("wallet", "To'lovlar", n ? n + " ta to'lov" : "Hali to'lov yo'q", openPayments),
-          card("list-checks", "Bosqichlar", "Ish qayergacha keldi", openStages),
-          o.products.length ? card("armchair", "Mahsulotlar", o.products.length + " xil", openProducts) : null,
-          o.link3d ? card("box", "3D model", "Mebelni har tomondan ko'rish", openModel) : null,
-          o.has_cutmap ? card("grid-2x2", "Kesish xaritasi", "Ustalar uchun chizma", openCutmap) : null,
-        ]),
-      ]);
-    });
-  }
 
   function paymentCount(o) {
     return o.payments.length + (o.advance > 0 ? 1 : 0);
@@ -528,7 +553,7 @@
         });
         history = add(block("Qachon, qancha to'langan"), list);
       }
-      show([pageHead("To'lovlar", "Buyurtma " + o.number), total, history]);
+      show([pageHead("To'lovlar", orderName(o)), total, history]);
     });
   }
 
@@ -565,7 +590,7 @@
         });
         card.appendChild(list);
       }
-      show([pageHead("Bosqichlar", "Buyurtma " + o.number), card]);
+      show([pageHead("Bosqichlar", orderName(o)), card]);
     });
   }
 
@@ -575,7 +600,7 @@
       o.products.forEach(function (p) {
         add(list, add(el("li"), el("span", null, p.name), p.count > 1 ? el("b", null, p.count + "\u00a0ta") : null));
       });
-      show([pageHead("Mahsulotlar", "Buyurtma " + o.number), add(block(null), list)]);
+      show([pageHead("Mahsulotlar", orderName(o)), add(block(null), list)]);
     });
   }
 
@@ -605,7 +630,7 @@
         copyButton("Havoladan nusxa olish", o.link3d),
         el("p", "hint", "Havola ochiq: kimga yuborsangiz, u ham ko'ra oladi.")
       );
-      show([pageHead("3D model", "Buyurtma " + o.number), card]);
+      show([pageHead("3D model", orderName(o)), card]);
     });
   }
 
@@ -730,7 +755,7 @@
   function openCutmap(o) {
     open(function draw() {
       var body = el("div");
-      show([pageHead("Kesish xaritasi", "Buyurtma " + o.number), body]);
+      show([pageHead("Kesish xaritasi", orderName(o)), body]);
       loadCutmap(o, body, draw);
     });
   }
@@ -874,8 +899,14 @@
 
   // ───────── start ─────────
 
+  // Light or dark as in Telegram, but in our own colours, Telegram's bar above the page included.
   function applyTheme() {
-    if (tg && tg.colorScheme) document.documentElement.setAttribute("data-theme", tg.colorScheme);
+    if (!tg) return;
+    if (tg.colorScheme) document.documentElement.setAttribute("data-theme", tg.colorScheme);
+    var page = getComputedStyle(document.documentElement).getPropertyValue("--page").trim();
+    if (tg.isVersionAtLeast && tg.isVersionAtLeast("6.9")) tg.setHeaderColor(page);
+    if (modern) tg.setBackgroundColor(page);
+    if (tg.isVersionAtLeast && tg.isVersionAtLeast("7.10")) tg.setBottomBarColor(page);
   }
 
   if (tg) {
@@ -893,6 +924,9 @@
     var here = trail[trail.length - 1].draw;
     if (here.reload) here.reload();
   });
+
+  // iPhones show the pressed state of a card only on pages that listen for touches.
+  document.addEventListener("touchstart", function () {}, { passive: true });
 
   open(drawList);
   loadList();

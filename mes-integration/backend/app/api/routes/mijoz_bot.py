@@ -105,7 +105,24 @@ async def _modelli(db: SessionDep, orders: list[Order]) -> set[int]:
     return set(rows.scalars())
 
 
-def _qator(order: Order, kassadan: Decimal, foiz: int | None, modelli: bool) -> BotBuyurtma:
+async def _mahsulotlar(db: SessionDep, order_ids: list[int]) -> dict[int, list[BotMahsulot]]:
+    """Buyurtma → mahsulotlari. Loyiha fayli yuklanmagan buyurtma lug'atga kirmaydi."""
+    if not order_ids:
+        return {}
+    rows = await db.execute(
+        select(Product.order_id, Product.name, Product.count)
+        .where(Product.order_id.in_(order_ids), Product.is_deleted == False)  # noqa: E712
+        .order_by(Product.id)
+    )
+    out: dict[int, list[BotMahsulot]] = {}
+    for order_id, name, count in rows.all():
+        out.setdefault(order_id, []).append(BotMahsulot(name=name, count=count))
+    return out
+
+
+def _qator(
+    order: Order, kassadan: Decimal, foiz: int | None, modelli: bool, mahsulotlar: list[BotMahsulot]
+) -> BotBuyurtma:
     tolangan = (order.advance_payment or Decimal(0)) + kassadan
     return BotBuyurtma(
         id=order.id,
@@ -119,6 +136,7 @@ def _qator(order: Order, kassadan: Decimal, foiz: int | None, modelli: bool) -> 
         qolgan=None if order.amount is None else max(order.amount - tolangan, Decimal(0)),
         tayyorlik_foiz=foiz,
         share_token=order.share_token if modelli else None,
+        mahsulotlar=mahsulotlar,
     )
 
 
@@ -145,10 +163,14 @@ async def buyurtmalar(db: SessionDep, body: BotTelefon) -> BotMijoz:
     paid = await kassa.tolangan(db, ids)
     foiz = await _tayyorlik(db, ids)
     modelli = await _modelli(db, orders)
+    mahsulotlar = await _mahsulotlar(db, ids)
     return BotMijoz(
         topildi=True,
         full_name=mijozlar[0].full_name,
-        buyurtmalar=[_qator(o, paid.get(o.id, Decimal(0)), foiz.get(o.id), o.id in modelli) for o in orders],
+        buyurtmalar=[
+            _qator(o, paid.get(o.id, Decimal(0)), foiz.get(o.id), o.id in modelli, mahsulotlar.get(o.id, []))
+            for o in orders
+        ],
     )
 
 
@@ -176,7 +198,13 @@ async def buyurtma(db: SessionDep, order_id: int, body: BotTelefon) -> BotBuyurt
 
     paid = await kassa.tolangan(db, [order.id])
     foiz = await _tayyorlik(db, [order.id])
-    qator = _qator(order, paid.get(order.id, Decimal(0)), foiz.get(order.id), order.id in await _modelli(db, [order]))
+    qator = _qator(
+        order,
+        paid.get(order.id, Decimal(0)),
+        foiz.get(order.id),
+        order.id in await _modelli(db, [order]),
+        (await _mahsulotlar(db, [order.id])).get(order.id, []),
+    )
 
     # Storno juftligi (xato order + uni bekor qilgan teskari order) mijozga ko'rsatilmaydi:
     # yig'indisi nol, lekin ro'yxatda «to'ladingiz / qaytarildi» bo'lib chalkashtiradi.
@@ -226,11 +254,6 @@ async def buyurtma(db: SessionDep, order_id: int, body: BotTelefon) -> BotBuyurt
         ).scalar()
     )
 
-    mahsulotlar = await db.execute(
-        select(Product.name, Product.count)
-        .where(Product.order_id == order.id, Product.is_deleted == False)  # noqa: E712
-        .order_by(Product.id)
-    )
     bosqichlar = await db.execute(
         select(Post.name, func.sum(PartRoute.total_done), func.sum(PartRoute.total_required))
         .join(Post, Post.id == PartRoute.post_id)
@@ -253,7 +276,6 @@ async def buyurtma(db: SessionDep, order_id: int, body: BotTelefon) -> BotBuyurt
         delivered_at=order.delivered_at,
         cancelled_at=order.cancelled_at,
         kroy_bor=kroy_bor,
-        mahsulotlar=[BotMahsulot(name=n, count=c) for n, c in mahsulotlar.all()],
         bosqichlar=[BotBosqich(nom=n, bajarildi=int(d), jami=int(r)) for n, d, r in bosqichlar.all() if r],
         tolovlar=tarix,
     )

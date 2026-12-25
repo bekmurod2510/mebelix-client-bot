@@ -26,6 +26,11 @@ class BotTelefon(BaseModel):
     phone: Annotated[str, AfterValidator(_phone_required), Field(examples=["+998901234567"])]
 
 
+class BotMahsulot(BaseModel):
+    name: str
+    count: int
+
+
 class BotBuyurtma(BaseModel):
     """Ro'yxat qatori."""
 
@@ -49,6 +54,9 @@ class BotBuyurtma(BaseModel):
     #: buyurtmada birorta ham 3D model bo'lmasa — `None`: modelsiz havola bo'sh sahifa ochardi.
     #: Ro'yxatda ham bor — bot havola ochilgani/yangilanganini shu yerdan bilib, mijozga yuboradi
     share_token: str | None
+    #: Nima buyurtma qilingan (`.project` dagi mahsulotlar) — mijoz buyurtmasini raqamidan emas, shundan
+    #: taniydi. Loyiha fayli hali yuklanmagan bo'lsa bo'sh
+    mahsulotlar: list[BotMahsulot]
 
 
 class BotMijoz(BaseModel):
@@ -56,11 +64,6 @@ class BotMijoz(BaseModel):
     topildi: bool
     full_name: str | None
     buyurtmalar: list[BotBuyurtma]
-
-
-class BotMahsulot(BaseModel):
-    name: str
-    count: int
 
 
 class BotBosqich(BaseModel):
@@ -97,7 +100,6 @@ class BotBuyurtmaBatafsil(BotBuyurtma):
     cancelled_at: datetime | None
     #: Kesish xaritasi bormi (kamida bitta list) — bor bo'lsa `/buyurtmalar/{id}/kroy` dan olinadi
     kroy_bor: bool
-    mahsulotlar: list[BotMahsulot]
     bosqichlar: list[BotBosqich]
     tolovlar: list[BotTolov]
 

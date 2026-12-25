@@ -26,6 +26,10 @@ was received and what was still owed after it, the 3D share token is passed thro
 there is a third endpoint for the cutting map. If the first round is already ported, replace
 both files with the copies here and update the doc section from `docs-snippets.md`.
 
+**Third round (2026-12-25).** The same two files again: `mahsulotlar[]` moved from the detail answer
+to both answers, because the list has to say what was ordered, not only the order number. Without
+it the bot still works and shows the day the order was received instead.
+
 ## What to add to MES
 
 Two new files (copies are in this folder, same paths as in MES):
@@ -77,8 +81,8 @@ They are `POST` only so that the phone is in the body and stays out of access lo
 
 | Call | Answer |
 | --- | --- |
-| `POST /api/v1/mijoz-bot/buyurtmalar` | `topildi`, `full_name`, `buyurtmalar[]` (newest first): `id`, `number`, `status`, `status_label`, `created_at`, `deadline`, `amount`, `tolangan`, `qolgan`, `tayyorlik_foiz`, `share_token` |
-| `POST /api/v1/mijoz-bot/buyurtmalar/{order_id}` | The same fields plus `izoh` (the order note), `avans`, `avans_qolgan`, `boshlangunga_qadar` (paid before production started), status dates, `kroy_bor`, `mahsulotlar[]`, `bosqichlar[]` (done/total per post), `tolovlar[]` (`sana`, `summa`, `hisob_tur`, `qolgan`) |
+| `POST /api/v1/mijoz-bot/buyurtmalar` | `topildi`, `full_name`, `buyurtmalar[]` (newest first): `id`, `number`, `status`, `status_label`, `created_at`, `deadline`, `amount`, `tolangan`, `qolgan`, `tayyorlik_foiz`, `share_token`, `mahsulotlar[]` (`name`, `count`) |
+| `POST /api/v1/mijoz-bot/buyurtmalar/{order_id}` | The same fields plus `izoh` (the order note), `avans`, `avans_qolgan`, `boshlangunga_qadar` (paid before production started), status dates, `kroy_bor`, `bosqichlar[]` (done/total per post), `tolovlar[]` (`sana`, `summa`, `hisob_tur`, `qolgan`) |
 | `POST /api/v1/mijoz-bot/buyurtmalar/{order_id}/kroy` | The cutting map as a drawing: `number`, `materiallar[]` → `listlar[]` (`no`, `uzunlik`, `eni`, `soni`) → `detallar[]` (`x`, `y`, `w`, `h` in mm, `raqam`, `nom`, `burilgan`, `atxot`). Empty `materiallar` while there is no map |
 
 Design points:
