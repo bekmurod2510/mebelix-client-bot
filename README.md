@@ -238,7 +238,8 @@ what it last told that customer (`bot/notifier.py`, table `order_seen`). Consequ
 > **⚠️ Proposed replacement (high priority, decision needed):** polling is the first version, not
 > the long-term one. [`mes-integration/PROPOSAL-change-events.md`](mes-integration/PROPOSAL-change-events.md)
 > describes how MES can tell the bot what changed through a scheduled worker job, with a slow full
-> check as a safety net. Decide on it before the MES side is ported.
+> check as a safety net. The same document lists five small additions for customers that need MES,
+> such as receipt numbers and "pay X by this date". Decide on them before the MES side is ported.
 
 To see one locally, take a payment for an order of a linked customer: in MES open **Kassa**,
 pick the order, choose *Avans*, enter the amount and pay by card (cash needs an open shift).

@@ -1,11 +1,17 @@
 # MES side of the client bot
 
-> **⚠️ Decision needed before porting (high priority):
-> [MES tells the bot what changed, instead of being polled](PROPOSAL-change-events.md).**
-> The bot currently asks MES for every linked customer's orders every 30 seconds. The proposal
-> replaces that with MES's existing outbox table and a scheduled worker job: no new table, no
-> migration. It is cheapest to do together with this port, so please read it and answer yes or
-> no first. Everything below works without it.
+> **⚠️ Decisions needed before porting (high priority):
+> [what the client bot needs from MES](PROPOSAL-change-events.md).**
+> Seven short yes/no questions, no new table and no migration:
+>
+> - MES tells the bot what changed through its existing outbox table and a scheduled worker job,
+>   instead of being asked for every customer's orders every 30 seconds.
+> - Five small additions for customers: receipt numbers, "pay X by this date", who to call, product
+>   sizes and materials, and a line in the order form saying that the customer reads Izoh.
+> - A bug in MES: a payment made just after the reservation deadline leaves production blocked.
+>
+> It is cheapest to do together with this port, so please answer first. Everything below works
+> without it.
 
 The bot needs one thing from MES: a way to ask "which orders does the client with this phone
 have, and how are they doing?". This folder holds that change, ready to be ported into the
@@ -138,6 +144,6 @@ Against a local MES (`docker-compose.local.yml`) with demo data from `dev/seed_d
   the path can then be closed to the public internet at the proxy.
 - Notifications (payment received, stage changed, 3D link opened or replaced) work today without
   anything more from MES: the bot polls the list endpoint above and compares the result with what
-  it last announced. The long-term replacement is described in
+  it last announced. The long-term replacement is Part 1 of
   [`PROPOSAL-change-events.md`](PROPOSAL-change-events.md) and **needs a decision before the
   port**. That version does write in MES, but only to the outbox table it already has.
