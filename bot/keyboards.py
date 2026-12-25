@@ -9,6 +9,7 @@ from aiogram.types import (
 )
 
 from bot import texts
+from bot.contact import Contact
 
 #: How many orders get their own button under the chat list (Telegram allows 100 per message)
 MAX_ORDER_BUTTONS = 24
@@ -27,11 +28,20 @@ def _app_button(app_url: str | None) -> list[InlineKeyboardButton]:
     return [InlineKeyboardButton(text=texts.BTN_IN_APP, web_app=WebAppInfo(url=app_url))] if app_url else []
 
 
-def summary(app_url: str | None) -> InlineKeyboardMarkup:
-    """The two choices under "you have N orders"."""
-    return InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text=texts.BTN_IN_CHAT, callback_data="orders"), *_app_button(app_url)]]
-    )
+def _contact_row(contact: Contact) -> list[list[InlineKeyboardButton]]:
+    return [[InlineKeyboardButton(text=texts.BTN_CONTACT, callback_data="contact")]] if contact.any else []
+
+
+def summary(app_url: str | None, contact: Contact) -> InlineKeyboardMarkup:
+    """The two choices under "you have N orders", and how to reach the workshop."""
+    choices = [InlineKeyboardButton(text=texts.BTN_IN_CHAT, callback_data="orders"), *_app_button(app_url)]
+    return InlineKeyboardMarkup(inline_keyboard=[choices, *_contact_row(contact)])
+
+
+def help_buttons(contact: Contact) -> InlineKeyboardMarkup:
+    """Under "I cannot answer questions": the orders, and the people who can answer."""
+    orders = [InlineKeyboardButton(text=texts.BTN_IN_CHAT, callback_data="orders")]
+    return InlineKeyboardMarkup(inline_keyboard=[orders, *_contact_row(contact)])
 
 
 def refresh() -> InlineKeyboardMarkup:
@@ -71,9 +81,13 @@ def _link_button(link3d: str | None) -> list[InlineKeyboardButton]:
     return []
 
 
-def notification(order_id: int, app_url: str | None, link3d: str | None = None) -> InlineKeyboardMarkup:
+def notification(
+    order_id: int, app_url: str | None, link3d: str | None = None, pay: bool = False
+) -> InlineKeyboardMarkup:
     """Under a "payment received" / "stage changed" / "3D model ready" message: open that order."""
     rows = [[InlineKeyboardButton(text=texts.BTN_DETAILS, callback_data=f"order:{order_id}")]]
+    if pay:
+        rows.insert(0, [InlineKeyboardButton(text=texts.BTN_PAY, callback_data="pay")])
     if link := _link_button(link3d):
         rows.insert(0, link)
     if app := _app_button(app_url):
@@ -81,8 +95,12 @@ def notification(order_id: int, app_url: str | None, link3d: str | None = None) 
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def detail(app_url: str | None, link3d: str | None = None) -> InlineKeyboardMarkup:
-    rows = [[InlineKeyboardButton(text=texts.BTN_BACK_TO_LIST, callback_data="orders")]]
+def detail(
+    app_url: str | None, contact: Contact, link3d: str | None = None, owes: bool = False
+) -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton(text=texts.BTN_BACK_TO_LIST, callback_data="orders")], *_contact_row(contact)]
+    if owes and contact.can_pay:
+        rows.insert(0, [InlineKeyboardButton(text=texts.BTN_PAY, callback_data="pay")])
     if link := _link_button(link3d):
         rows.insert(0, link)
     if app := _app_button(app_url):

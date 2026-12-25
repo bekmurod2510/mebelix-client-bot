@@ -2,7 +2,9 @@
 
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from bot.contact import Contact, from_env
 
 
 @dataclass(frozen=True)
@@ -27,8 +29,10 @@ class Settings:
     tunnel_metrics_url: str
     #: How long a Mini App launch stays valid, seconds
     init_data_ttl: int
-    #: How often MES is checked for new payments and stage changes, seconds. 0 turns notifications off.
+    #: How often MES is checked for changes to tell customers about, seconds. 0 turns notifications off.
     notify_interval: int
+    #: How customers reach the workshop and pay
+    contact: Contact = field(default_factory=Contact)
 
 
 def _required(name: str) -> str:
@@ -51,4 +55,5 @@ def load() -> Settings:
         tunnel_metrics_url=os.environ.get("TUNNEL_METRICS_URL", "").strip().rstrip("/"),
         init_data_ttl=int(os.environ.get("INIT_DATA_TTL", "86400")),
         notify_interval=int(os.environ.get("NOTIFY_INTERVAL", "30")),
+        contact=from_env(),
     )

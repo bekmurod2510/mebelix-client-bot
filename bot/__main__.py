@@ -49,6 +49,8 @@ async def main() -> None:
         mes = MesClient(settings.mes_api_url, settings.mes_api_token, http, settings.mes_public_url)
         if not settings.mes_public_url:
             log.warning("MES_PUBLIC_URL is not set: 3D model links will not be offered")
+        if settings.contact.placeholder:
+            log.warning("CONTACT_PHONE or PAY_CARD is still the all-zero sample: customers will see it")
         public = PublicUrl(settings.public_url, settings.tunnel_metrics_url)
         bot = Bot(settings.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 
@@ -58,10 +60,13 @@ async def main() -> None:
         dispatcher["storage"] = storage
         dispatcher["mes"] = mes
         dispatcher["public"] = public
+        dispatcher["contact_info"] = settings.contact
 
         runner = await web.start(web.create_app(settings, storage, mes), settings.web_host, settings.web_port)
         watcher = asyncio.create_task(public.watch(bot, http))
-        notifier = asyncio.create_task(Notifier(bot, storage, mes, public, settings.notify_interval).run())
+        notifier = asyncio.create_task(
+            Notifier(bot, storage, mes, public, settings.notify_interval, settings.contact).run()
+        )
         try:
             await _set_commands(bot)
             # Long polling and a webhook cannot both be active; clear one left by an earlier setup.

@@ -81,7 +81,7 @@ def create_app(settings: Settings, storage: Storage, mes: MesClient) -> web.Appl
             data = await mes.orders(phone)
         except MesUnavailable:
             return _error(502, "mes", "Tizim bilan bog'lanib bo'lmadi. Birozdan so'ng qayta urinib ko'ring.")
-        return web.json_response(view.order_list(data))
+        return web.json_response({**view.order_list(data), "contact": settings.contact.as_dict()})
 
     async def order(request: web.Request) -> web.Response:
         phone = await phone_or_error(request)

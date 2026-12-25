@@ -10,8 +10,8 @@
 
 ## The decision
 
-The bot sends customers a message when a payment arrives, an order changes stage, or a 3D link
-is opened. Today it finds these out by asking MES for every linked customer's orders every 30
+The bot sends customers a message when an order is confirmed, a payment arrives, an order changes
+stage, its price or deadline changes, or a 3D link is opened. Today it finds these out by asking MES for every linked customer's orders every 30
 seconds, whether or not anything happened.
 
 The proposal is to turn that around. MES notes "this order changed" in the outbox table it
@@ -92,8 +92,8 @@ Call it wherever something the bot announces can change:
 | What changes | Function |
 | --- | --- |
 | Payment | `kassa`: `kirim`, `chiqim` (only a refund for an order), `storno` |
-| Hand-written advance | `update_order`, when `advance_payment` changes |
-| Stage | `confirm_order`, `start_order_production`, `deliver_order`, `cancel_order` |
+| Price, deadline, hand-written advance | `update_order`, when `amount`, `deadline` or `advance_payment` changes |
+| New order, stage | `confirm_order`, `start_order_production`, `deliver_order`, `cancel_order` |
 | Stage, from scans | `record_scan_at` (the order becomes completed), `revoke_scan` (it goes back to production) |
 | 3D link | `open_order_share`; `upload_order_bazis` (a link that was opened before the first model starts working) |
 

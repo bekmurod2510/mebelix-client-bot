@@ -9,6 +9,8 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
+from bot.contact import Contact
+
 #: Uzbekistan has no daylight saving time, so a fixed offset is exact.
 TASHKENT = timezone(timedelta(hours=5))
 
@@ -25,10 +27,35 @@ STATUS = {
     "cancelled": ("Bekor qilingan", "❌"),
 }
 
-#: Nothing more will happen to these orders. They are kept out of the way, in their own
-#: closed section, and still open in full. "Tayyor" is NOT here: the customer still has to
-#: collect it and may still owe money.
+#: One plain sentence per stage: what is happening now, or what the customer should do
+HINT = {
+    "draft": "Buyurtmangiz rasmiylashtirilmoqda.",
+    "technical_review": "Mutaxassisimiz mebelingizning chizmasini tayyorlayapti.",
+    "production": "Mebelingiz sexda yasalmoqda.",
+    "completed": "Mebelingiz tayyor. Olib ketish yoki yetkazib berish uchun biz bilan bog'laning.",
+    "delivered": "Mebelingiz topshirilgan.",
+    "cancelled": "Savolingiz bo'lsa, biz bilan bog'laning.",
+}
+
+#: Nothing more will be made or changed on these orders
 FINISHED = ("delivered", "cancelled")
+
+#: Workshop posts as MES names them -> what is done there, in words a customer knows.
+#: A post that is not listed keeps its MES name.
+POST = {
+    "arra": "Kesish",
+    "kromka": "Chetlarini qoplash",
+    "oval kromka": "Egri chetlarini qoplash",
+    "prisadka": "Teshik ochish",
+    "rover": "Shakl berish",
+    "stolyarka": "Duradgorlik ishlari",
+    "bo'yoq": "Bo'yash",
+    "saralash": "Saralash",
+    "qadoqlash": "Qadoqlash",
+    "tmo": "Omborga joylash",
+}
+
+MONTHS = "yanvar fevral mart aprel may iyun iyul avgust sentabr oktabr noyabr dekabr".split()
 
 #: Which MES timestamp says when an order reached a step (there is none for "technical_review")
 STEP_DATE = {
@@ -63,9 +90,25 @@ def _days_left(deadline: str | None) -> int | None:
     return (date.fromisoformat(deadline) - datetime.now(TASHKENT).date()).days
 
 
+def _day_words(iso: str | None) -> str | None:
+    """2027-01-22 -> 22-yanvar; with the year when it is far enough away to be unclear."""
+    if not iso:
+        return None
+    d = date.fromisoformat(iso)
+    words = f"{d.day}-{MONTHS[d.month - 1]}"
+    return words if abs((d - datetime.now(TASHKENT).date()).days) < 300 else f"{d.year}-yil {words}"
+
+
+def _post(name: str) -> str:
+    return POST.get(name.strip().lower().replace("\u2018", "'").replace("\u2019", "'").replace("\u02bb", "'"), name)
+
+
 def order_brief(o: dict[str, Any]) -> dict[str, Any]:
     status = o["status"]
     active = status in ("draft", "technical_review", "production")
+    left = _som(o["qolgan"])
+    #: A draft's price is not agreed yet and a cancelled order is not owed for
+    owed = (left or 0) if status not in ("draft", "cancelled") else 0
     return {
         "id": o["id"],
         "number": o["number"],
@@ -73,15 +116,24 @@ def order_brief(o: dict[str, Any]) -> dict[str, Any]:
         "status_text": STATUS.get(status, (o.get("status_label", status), "•"))[0],
         #: Still being made (decides whether the deadline countdown is shown)
         "active": active,
-        #: Belongs in the closed "Tugallangan" section
-        "finished": status in FINISHED,
+        #: What is happening, in one sentence
+        "hint": HINT.get(status, ""),
+        #: The price and deadline are agreed (the manager has confirmed the order)
+        "confirmed": status != "draft",
+        #: Belongs in the closed "Tugallangan" section: nothing more to happen AND nothing to pay.
+        #: A delivered order that is not paid off stays in view, or its debt would be hidden.
+        "finished": status in FINISHED and owed == 0,
         "created": _day(o["created_at"]),
         "deadline": _day(o["deadline"]),
+        "deadline_iso": o["deadline"],
+        "deadline_words": _day_words(o["deadline"]),
         #: Only while the order is still being made; negative means the deadline has passed
         "days_left": _days_left(o["deadline"]) if active else None,
         "amount": _som(o["amount"]),
         "paid": _som(o["tolangan"]) or 0,
-        "left": _som(o["qolgan"]),
+        "left": left,
+        #: What the customer has to pay for this order; the total is the sum of exactly these
+        "owed": owed,
         "progress": o["tayyorlik_foiz"],
         #: Address of the public 3D page, or None (see `MesClient._with_link`)
         "link3d": o.get("link_3d"),
@@ -89,8 +141,9 @@ def order_brief(o: dict[str, Any]) -> dict[str, Any]:
 
 
 def order_list(data: dict[str, Any]) -> dict[str, Any]:
-    orders = [order_brief(o) for o in data["buyurtmalar"]]
-    live = [o for o in orders if o["status"] != "cancelled"]
+    # What waits for the customer comes first: ready to collect, or delivered and not paid off.
+    # The sort is stable, so within each group the order from MES is kept.
+    orders = sorted((order_brief(o) for o in data["buyurtmalar"]), key=lambda o: o["active"] or o["finished"])
     finished = sum(1 for o in orders if o["finished"])
     return {
         "full_name": data.get("full_name"),
@@ -99,7 +152,7 @@ def order_list(data: dict[str, Any]) -> dict[str, Any]:
             "count": len(orders),
             "active": len(orders) - finished,
             "finished": finished,
-            "left": sum(o["left"] or 0 for o in live),
+            "left": sum(o["owed"] for o in orders),
         },
     }
 
@@ -130,7 +183,7 @@ def order_detail(o: dict[str, Any]) -> dict[str, Any]:
                 for i, key in enumerate(STEPS)
             ],
             "products": [{"name": p["name"], "count": p["count"]} for p in o["mahsulotlar"]],
-            "stages": [{"name": s["nom"], "done": s["bajarildi"], "total": s["jami"]} for s in o["bosqichlar"]],
+            "stages": [{"name": _post(s["nom"]), "done": s["bajarildi"], "total": s["jami"]} for s in o["bosqichlar"]],
             "payments": [
                 {
                     "date": _day(t["sana"]),
@@ -211,12 +264,32 @@ def _deadline_line(o: dict[str, Any]) -> str | None:
     line = f"Muddat: {o['deadline']}"
     if o["days_left"] is not None:
         if o["days_left"] < 0:
-            line += f" ({-o['days_left']} kun o'tdi)"
+            line += " (muddat o'tgan)"
         elif o["days_left"] == 0:
             line += " (bugun)"
         else:
             line += f" ({o['days_left']} kun qoldi)"
     return line
+
+
+def _money_rows(o: dict[str, Any]) -> list[str]:
+    """Price, paid, left. "Qoldi" is shown exactly when it counts towards the total."""
+    if o["amount"] is None:
+        rows = ["Narxi: hali belgilanmagan"]
+    elif not o["confirmed"]:
+        rows = [f"Narxi: {money(o['amount'])} (hali tasdiqlanmagan)"]
+    else:
+        rows = [f"Jami: {money(o['amount'])}"]
+    if o["paid"] or o["confirmed"]:
+        rows.append(f"To'langan: {money(o['paid'])}")
+    return rows
+
+
+def _left_row(o: dict[str, Any], bold: bool = False) -> list[str]:
+    if o["owed"]:
+        return ["Qoldi: " + (f"<b>{money(o['owed'])}</b>" if bold else money(o["owed"]))]
+    paid_off = o["confirmed"] and o["status"] != "cancelled" and o["left"] == 0
+    return ["To'liq to'langan ✅"] if paid_off else []
 
 
 def chat_list(listing: dict[str, Any], finished: bool = False) -> list[str]:
@@ -230,10 +303,7 @@ def chat_list(listing: dict[str, Any], finished: bool = False) -> list[str]:
         rows = [f"{emoji} <b>{_esc(o['number'])}</b> · {_status_line(o)}"]
         if (d := _deadline_line(o)) and o["active"]:
             rows.append(d)
-        rows.append(f"Jami: {money(o['amount'])}")
-        rows.append(f"To'langan: {money(o['paid'])}")
-        if o["left"] is not None and o["status"] != "cancelled":
-            rows.append("Qoldi: " + (money(o["left"]) if o["left"] > 0 else "to'liq to'langan ✅"))
+        rows += _money_rows(o) + _left_row(o)
         blocks.append("\n".join(rows))
 
     totals = listing["totals"]
@@ -279,11 +349,10 @@ def chat_detail(o: dict[str, Any]) -> str:
     if o["note"]:
         rows += ["", f"<b>Izoh:</b> {_esc(o['note'][:700])}"]
 
-    rows += ["", "<b>To'lov</b>", f"Jami: {money(o['amount'])}", f"To'langan: {money(o['paid'])}"]
-    if o["deposit"] > 0:
+    rows += ["", "<b>To'lov</b>", *_money_rows(o)]
+    if 0 < o["deposit"] < o["paid"]:
         rows.append(f"  shundan ish boshlanguncha (zaklad): {money(o['deposit'])}")
-    if o["left"] is not None and o["status"] != "cancelled":
-        rows.append("Qoldi: " + (f"<b>{money(o['left'])}</b>" if o["left"] > 0 else "to'liq to'langan ✅"))
+    rows += _left_row(o, bold=True)
 
     history = []
     if o["advance"] > 0:
@@ -321,10 +390,7 @@ def _link_lines(o: dict[str, Any]) -> list[str]:
 
 
 def _balance_lines(o: dict[str, Any]) -> list[str]:
-    rows = [f"Jami to'langan: {money(o['paid'])}"]
-    if o["left"] is not None:
-        rows.append(f"Qoldi: {money(o['left'])}" if o["left"] > 0 else "Buyurtma to'liq to'landi ✅")
-    return rows
+    return [f"Jami to'langan: {money(o['paid'])}", *_left_row(o)]
 
 
 def chat_payment(o: dict[str, Any], received: int) -> str:
@@ -339,16 +405,94 @@ def chat_payment(o: dict[str, Any], received: int) -> str:
     return "\n".join(rows)
 
 
-def chat_payment_corrected(o: dict[str, Any]) -> str:
+def chat_payment_corrected(o: dict[str, Any], less: int) -> str:
     """The paid amount went DOWN: a refund, or a mistaken receipt was reversed. An earlier
     "payment received" message may now be wrong, so the customer is told the current figures."""
-    rows = ["ℹ️ <b>To'lov ma'lumoti tuzatildi</b>", "", f"Buyurtma: <b>{_esc(o['number'])}</b>", *_balance_lines(o)]
+    rows = [
+        "ℹ️ <b>To'lov ma'lumoti tuzatildi</b>",
+        "",
+        f"Buyurtma: <b>{_esc(o['number'])}</b>",
+        f"Hisobdan chiqarildi: <b>{money(less)}</b>",
+        *_balance_lines(o),
+    ]
     return "\n".join(rows)
 
 
-def chat_status_changed(o: dict[str, Any]) -> str:
+def contact_line(contact: Contact) -> str:
+    """The number as text: Telegram makes it tappable, so one tap offers to call."""
+    return f"📞 Biz bilan bog'lanish: {_esc(contact.phone_text)}" if contact.phone else ""
+
+
+def chat_status_changed(o: dict[str, Any], contact: Contact) -> str:
+    """The new stage. When it leaves the customer with something to do or to ask (ready,
+    delivered, cancelled), it also says what they owe and how to reach the workshop."""
     emoji = STATUS.get(o["status"], ("", "•"))[1]
-    return f"{emoji} <b>{_esc(o['number'])}</b> buyurtmangiz holati o'zgardi: <b>{o['status_text']}</b>"
+    rows = [f"{emoji} <b>{_esc(o['number'])}</b> buyurtmangiz holati o'zgardi: <b>{o['status_text']}</b>"]
+    if o["status"] == "completed":
+        rows += ["", o["hint"]]
+    if o["status"] in ("completed", "delivered") and o["left"] is not None:
+        rows += ["", *_left_row(o, bold=True)]
+    if o["status"] == "cancelled" and o["paid"] > 0:
+        rows += ["", f"Siz to'lagan summa: <b>{money(o['paid'])}</b>", "Bu pul bo'yicha biz bilan bog'laning."]
+    if o["status"] in ("completed", "delivered", "cancelled") and (line := contact_line(contact)):
+        rows += ["", line]
+    return "\n".join(rows)
+
+
+def chat_new_order(o: dict[str, Any]) -> str:
+    """The manager confirmed an order. MES lets that happen before there is a price."""
+    price = money(o["amount"]) if o["amount"] is not None else "keyinroq belgilanadi"
+    rows = [f"🆕 <b>Buyurtmangiz qabul qilindi: {_esc(o['number'])}</b>", "", f"Narxi: <b>{price}</b>"]
+    if o["deadline"]:
+        rows.append(f"Muddat: <b>{o['deadline']}</b>")
+    return "\n".join(rows)
+
+
+def chat_price_changed(o: dict[str, Any], before: int | None) -> str:
+    number = _esc(o["number"])
+    if before is None:
+        rows = [f"💰 <b>{number}</b> buyurtmangizning narxi belgilandi: <b>{money(o['amount'])}</b>"]
+    else:
+        rows = [f"💰 <b>{number}</b> buyurtmangizning narxi o'zgardi", "", f"Oldin: {money(before)}"]
+        rows.append(f"Endi: <b>{money(o['amount'])}</b>")
+    return "\n".join(rows + _left_row(o))
+
+
+def chat_deadline_changed(o: dict[str, Any], before: str | None) -> str:
+    """`before` is an ISO date, or None when there was no deadline yet."""
+    number = _esc(o["number"])
+    if before is None:
+        return f"📅 <b>{number}</b> buyurtmangizning muddati belgilandi: <b>{o['deadline']}</b>"
+    head = f"📅 <b>{number}</b> buyurtmangizning muddati o'zgardi"
+    return "\n".join([head, "", f"Oldin: {_day(before)}", f"Endi: <b>{o['deadline']}</b>"])
+
+
+def chat_contact(contact: Contact) -> str:
+    rows = ["<b>Biz bilan bog'lanish</b>", ""]
+    if contact.phone:
+        rows.append(f"📞 {_esc(contact.phone_text)}")
+    if contact.telegram:
+        rows.append(f"✈️ @{_esc(contact.telegram)}")
+    if contact.address:
+        rows.append(f"📍 {_esc(contact.address)}")
+    if contact.hours:
+        rows.append(f"🕘 {_esc(contact.hours)}")
+    return "\n".join(rows)
+
+
+def chat_pay(contact: Contact) -> str:
+    rows = ["<b>Qanday to'lash mumkin</b>"]
+    if contact.card:
+        # <code>: one tap copies the number
+        rows += ["", "💳 Karta orqali:", f"<code>{_esc(contact.card)}</code>"]
+        if contact.card_holder:
+            rows.append(_esc(contact.card_holder))
+    if contact.address:
+        rows += ["", "🏠 Sexga kelib:", _esc(contact.address)]
+        if contact.hours:
+            rows.append(_esc(contact.hours))
+    rows += ["", "To'lovingiz qabul qilingach, shu yerga xabar keladi."]
+    return "\n".join(rows)
 
 
 def chat_link_3d(o: dict[str, Any]) -> str:

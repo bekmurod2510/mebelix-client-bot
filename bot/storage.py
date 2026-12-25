@@ -1,8 +1,8 @@
 """The bot's own database.
 
 * `tg_user`: which Telegram account has confirmed which phone number.
-* `order_seen`: for notifications, the status, paid amount and 3D link of each order as that
-  customer was last told. It is a memory of what was already announced, not a copy of MES
+* `order_seen`: for notifications, the status, paid amount, 3D link, deadline and price of each
+  order as that customer was last told. It is a memory of what was already announced, not a copy of MES
   data: everything shown to a customer is still read from MES at that moment.
 * `baseline`: customers whose orders have been recorded once, so that linking an account
   does not produce a burst of old news.
@@ -12,6 +12,21 @@ import asyncio
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import NamedTuple
+
+
+class Seen(NamedTuple):
+    """What a customer was last told about one order. In `link`, `deadline` and `amount`, "" means
+    there was none and None means it was never looked at (a row older than that column)."""
+
+    status: str
+    paid: int
+    link: str | None = ""
+    #: ISO date
+    deadline: str | None = ""
+    #: Whole so'm, as text
+    amount: str | None = ""
+
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS tg_user (
@@ -28,6 +43,8 @@ CREATE TABLE IF NOT EXISTS order_seen (
     status   TEXT NOT NULL,
     paid     INTEGER NOT NULL,
     link     TEXT,
+    deadline TEXT,
+    amount   TEXT,
     PRIMARY KEY (tg_id, order_id)
 );
 CREATE TABLE IF NOT EXISTS baseline (
@@ -44,11 +61,13 @@ class Storage:
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(_SCHEMA)
-        # A database made before 3D links existed has no `link` column. Rows that were already
-        # there keep NULL in it, which the notifier reads as "never looked at": it records the
-        # current link quietly instead of announcing every link that was already open.
-        if "link" not in {row[1] for row in self._db.execute("PRAGMA table_info(order_seen)")}:
-            self._db.execute("ALTER TABLE order_seen ADD COLUMN link TEXT")
+        # A database made by an older version lacks the newer columns. Rows that were already
+        # there keep NULL in them, which the notifier reads as "never looked at": it records the
+        # current value quietly instead of announcing every link that was already open.
+        have = {row[1] for row in self._db.execute("PRAGMA table_info(order_seen)")}
+        for column in ("link", "deadline", "amount"):
+            if column not in have:
+                self._db.execute(f"ALTER TABLE order_seen ADD COLUMN {column} TEXT")
         self._db.commit()
         self._lock = asyncio.Lock()
 
@@ -97,16 +116,18 @@ class Storage:
             (tg_id, datetime.now(UTC).isoformat(timespec="seconds")),
         )
 
-    async def seen(self, tg_id: int) -> dict[int, tuple[str, int, str | None]]:
-        """order id -> (status, paid, 3D link) as last announced to this customer. The link is
-        "" when there was none, and None when it has never been looked at (see `__init__`)."""
-        rows = await self._run("SELECT order_id, status, paid, link FROM order_seen WHERE tg_id = ?", (tg_id,))
-        return {r[0]: (r[1], r[2], r[3]) for r in rows}
+    async def seen(self, tg_id: int) -> dict[int, Seen]:
+        """order id -> what this customer was last told about it."""
+        rows = await self._run(
+            "SELECT order_id, status, paid, link, deadline, amount FROM order_seen WHERE tg_id = ?", (tg_id,)
+        )
+        return {r[0]: Seen(*r[1:]) for r in rows}
 
-    async def save_seen(self, tg_id: int, order_id: int, status: str, paid: int, link: str) -> None:
+    async def save_seen(self, tg_id: int, order_id: int, seen: Seen) -> None:
         await self._run(
-            "INSERT OR REPLACE INTO order_seen (tg_id, order_id, status, paid, link) VALUES (?, ?, ?, ?, ?)",
-            (tg_id, order_id, status, paid, link),
+            "INSERT OR REPLACE INTO order_seen (tg_id, order_id, status, paid, link, deadline, amount) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (tg_id, order_id, *seen),
         )
 
     async def _forget_orders(self, tg_id: int) -> None:
