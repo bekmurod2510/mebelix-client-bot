@@ -199,8 +199,14 @@ told that customer (`bot/notifier.py`, table `order_seen`). Consequences worth k
   The same holds for links that were already open when the bot was upgraded to track them.
 - If Telegram cannot be reached the change is retried on the next round; a customer who blocked
   the bot is skipped.
-- It costs one MES request per linked customer per round. Fine for hundreds of customers; past
-  that, MES should publish changes itself (an events feed) rather than be polled.
+- If MES fails for one customer only, that customer is skipped until the next round and the others
+  are still told. If MES itself is unreachable, the whole round waits for the next one.
+- It costs one MES request per linked customer per round, whether or not anything changed.
+
+> **⚠️ Proposed replacement (high priority, decision needed):** polling is the first version, not
+> the long-term one. [`mes-integration/PROPOSAL-change-events.md`](mes-integration/PROPOSAL-change-events.md)
+> describes how MES can tell the bot what changed through a scheduled worker job, with a slow full
+> check as a safety net. Decide on it before the MES side is ported.
 
 To see one locally, take a payment for an order of a linked customer: in MES open **Kassa**,
 pick the order, choose *Avans*, enter the amount and pay by card (cash needs an open shift).

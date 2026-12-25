@@ -1,5 +1,12 @@
 # MES side of the client bot
 
+> **⚠️ Decision needed before porting (high priority):
+> [MES tells the bot what changed, instead of being polled](PROPOSAL-change-events.md).**
+> The bot currently asks MES for every linked customer's orders every 30 seconds. The proposal
+> replaces that with MES's existing outbox table and a scheduled worker job: no new table, no
+> migration. It is cheapest to do together with this port, so please read it and answer yes or
+> no first. Everything below works without it.
+
 The bot needs one thing from MES: a way to ask "which orders does the client with this phone
 have, and how are they doing?". This folder holds that change, ready to be ported into the
 MES repository. It was developed and run against a local MES checkout.
@@ -129,9 +136,8 @@ Against a local MES (`docker-compose.local.yml`) with demo data from `dev/seed_d
 - The path is under `/api/v1/…`, so the current reverse-proxy rules send it to the office API
   role. If the bot runs on the MES docker network it can call `http://api:8000` directly, and
   the path can then be closed to the public internet at the proxy.
-- Notifications (payment received, stage changed, 3D link opened or replaced) need **nothing
-  more** from MES: the bot polls the list endpoint above and compares the result with what it
-  last announced. If the number of
-  linked customers grows into the thousands, replace polling with an events feed: MES records an
-  event where payments and status changes are committed, and the bot fetches and acknowledges
-  them. That version does write in MES (to a new events table only).
+- Notifications (payment received, stage changed, 3D link opened or replaced) work today without
+  anything more from MES: the bot polls the list endpoint above and compares the result with what
+  it last announced. The long-term replacement is described in
+  [`PROPOSAL-change-events.md`](PROPOSAL-change-events.md) and **needs a decision before the
+  port**. That version does write in MES, but only to the outbox table it already has.
