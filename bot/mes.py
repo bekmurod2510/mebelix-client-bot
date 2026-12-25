@@ -16,6 +16,15 @@ class MesUnavailable(Exception):
     """MES did not answer, or answered with something that is not a normal result."""
 
 
+class MesDown(MesUnavailable):
+    """The same, for a reason that would hit every customer: no connection, a proxy error, a
+    wrong token. A plain `MesUnavailable` may be about this one customer's data only."""
+
+
+#: Answers that are about the service, not about the customer who was asked for
+_DOWN_STATUSES = frozenset({401, 403, 429, 502, 503, 504})
+
+
 class MesClient:
     def __init__(self, base_url: str, token: str, http: aiohttp.ClientSession, public_url: str = "") -> None:
         self._base = f"{base_url}/api/v1/mijoz-bot"
@@ -30,11 +39,11 @@ class MesClient:
                     return None
                 if resp.status != 200:
                     log.error("MES %s -> HTTP %s: %s", path, resp.status, (await resp.text())[:200])
-                    raise MesUnavailable(f"HTTP {resp.status}")
+                    raise (MesDown if resp.status in _DOWN_STATUSES else MesUnavailable)(f"HTTP {resp.status}")
                 return await resp.json()
         except (TimeoutError, aiohttp.ClientError) as e:
             log.error("MES %s unreachable: %r", path, e)
-            raise MesUnavailable(str(e)) from e
+            raise MesDown(str(e)) from e
 
     def _with_link(self, order: dict[str, Any]) -> dict[str, Any]:
         """Adds `link_3d`: the address of MES's public 3D page for this order, or None.
@@ -51,7 +60,7 @@ class MesClient:
         """`{"topildi": bool, "full_name": str | None, "buyurtmalar": [...]}`"""
         data = await self._post("/buyurtmalar", phone)
         if data is None:
-            raise MesUnavailable("order list returned 404 - is the MES bot API deployed?")
+            raise MesDown("order list returned 404 - is the MES bot API deployed?")
         for order in data["buyurtmalar"]:
             self._with_link(order)
         return data

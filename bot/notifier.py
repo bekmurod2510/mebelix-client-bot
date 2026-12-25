@@ -9,6 +9,8 @@ what that customer was last told, which is kept in the bot's own database (`orde
 * A message is marked as told only after Telegram accepted it. If sending fails, the same
   change is found again on the next round and retried, so nothing is lost and nothing repeats.
 * Several payments between two rounds arrive as one message with their sum.
+* A failure about one customer skips that customer until the next round; the others are still
+  told. Only when MES itself is unreachable does the round stop.
 * The 3D link is sent when staff open it in MES and again when they replace it (the old
   address stops working then). Closing it sends nothing. A cancelled order's link is not sent.
 
@@ -25,7 +27,7 @@ from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramFor
 from aiogram.types import LinkPreviewOptions
 
 from bot import keyboards, view
-from bot.mes import MesClient, MesUnavailable
+from bot.mes import MesClient, MesDown, MesUnavailable
 from bot.public_url import PublicUrl
 from bot.storage import Storage
 
@@ -58,9 +60,13 @@ class Notifier:
         for tg_id, phone in await self._storage.links():
             try:
                 data = await self._mes.orders(phone)
-            except MesUnavailable:
-                return  # MES is down: nothing to compare against, try the whole round later
-            await self._check_customer(tg_id, view.order_list(data)["orders"])
+                await self._check_customer(tg_id, view.order_list(data)["orders"])
+            except MesDown:
+                return  # nothing to compare against for anyone: try the whole round later
+            except MesUnavailable as e:
+                log.warning("Telegram user %s skipped this round: MES failed for them (%s)", tg_id, e)
+            except Exception:
+                log.exception("Telegram user %s skipped this round", tg_id)
 
     async def _check_customer(self, tg_id: int, orders: list[dict[str, Any]]) -> None:
         if not await self._storage.is_baselined(tg_id):
